@@ -30,7 +30,7 @@ STUDIO_CSS = (_UI / "studio_ui.css").read_text(encoding="utf-8")
 def build_settings(analysis, style, extra, sections_text, edit_text, sfx_mode, sfx_level, section_beat, base_level,
                    fill_quiet, inpaint, backend, seed, separate_stems=True, stem_mode="auto",
                    vocals_db=0, drums_db=-12, bass_db=-6, other_db=-4, master_target="stage",
-                   sfx_amount="balanced", prompt_writer="auto") -> GenerateSettings:
+                   sfx_amount="balanced") -> GenerateSettings:
     try:
         edit_regions = parse_sections(edit_text, analysis.duration)
     except ValueError as e:
@@ -46,7 +46,6 @@ def build_settings(analysis, style, extra, sections_text, edit_text, sfx_mode, s
         edit_regions=edit_regions,
         sfx_mode=sfx_mode,
         sfx_amount=sfx_amount,
-        prompt_writer=prompt_writer,
         sfx_level_db=float(sfx_level),
         section_beat=bool(section_beat),
         base_level_in_section_db=float(base_level),
@@ -192,13 +191,7 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                         label="Sound source",
                     )
                     seed = gr.Number(value=1, precision=0, label="Seed",
-                                     info="Change it for new sounds (and, with Claude, fresh prompt ideas).")
-                    prompt_writer = gr.Radio(
-                        [("Claude (falls back to built-in without a key)", "auto"), ("Built-in", "builtin")],
-                        value="auto",
-                        label="Who writes the Stable Audio prompts",
-                        info="Prompts are written for each video from the song (key, genre, parts) and the dancer's moves.",
-                    )
+                                     info="Change it to re-roll the sounds.")
                 with gr.Row():
                     sfx_mode = gr.Radio(
                         [("Fill gaps + sections", "gaps"), ("Every hit", "all"), ("Sections only", "sections"), ("No SFX", "off")],
@@ -289,7 +282,7 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
             studio_report = gr.Markdown()
 
     gen_args = [edit_box, sfx_mode, sfx_level, section_beat, base_level, fill_quiet, inpaint, backend, seed,
-                separate_stems, stem_mode, vocals_db, drums_db, bass_db, other_db, master_target, sfx_amount, prompt_writer]
+                separate_stems, stem_mode, vocals_db, drums_db, bass_db, other_db, master_target, sfx_amount]
 
     analyze_btn.click(
         on_analyze,

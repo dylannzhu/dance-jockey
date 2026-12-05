@@ -41,7 +41,7 @@ dance video ─┬─► ffmpeg: extract soundtrack ─► librosa: tempo, beats
                                                      │
           AI listening (CLAP): genre, mood, instruments · key, parts, energy · what each move is
                                                      │
-          Claude (or the built-in writer): Stable Audio prompts written for this song and these moves
+          Prompt writer: Stable Audio prompts written for this song and these moves
                                                      │
           Stable Audio 3: a sound palette for the moves + section beats at the song's BPM and key
                                                      │
@@ -61,7 +61,7 @@ dance video ─┬─► ffmpeg: extract soundtrack ─► librosa: tempo, beats
 | Dance styles: movement signatures + a note on each style's music | [dancetrack/styles.py](dancetrack/styles.py) |
 | AI listening: genre / mood / instrument tags (CLAP) | [dancetrack/listening.py](dancetrack/listening.py) |
 | Measured context: song key, parts, energy; what each move is | [dancetrack/context.py](dancetrack/context.py) |
-| Prompt writing: Claude or built-in, per video | [dancetrack/prompt_writer.py](dancetrack/prompt_writer.py) |
+| Prompt writing, per video | [dancetrack/prompt_writer.py](dancetrack/prompt_writer.py) |
 | Which moves get a sound | [dancetrack/accents.py](dancetrack/accents.py) |
 | Section parsing and auto-suggesting style sections | [dancetrack/sections.py](dancetrack/sections.py) |
 | Stable Audio 3 API client (async submit/poll, disk cache) | [dancetrack/stable_audio.py](dancetrack/stable_audio.py) |
@@ -88,15 +88,11 @@ from what the app measures:
   Each style section gets its energy, how staccato or flowing it is, which part of the body leads,
   and how much is floorwork.
 
-**Claude** (`claude-opus-5-5`, when `ANTHROPIC_API_KEY` is set) gets all of that as JSON. It
-designs a small palette of sounds for the moves, decides which move gets which sound, and writes
-a beat prompt per section and a fill groove, each with a reason shown in the report. The beats use
-the song's genre, instruments, tempo and key so they blend with it, and stay instrumental so the
-song's vocal stays on top. The answer is a structured JSON schema and is checked before use.
-Server-side fallback is on, so if Claude declines a request the API retries on a fallback model.
-Without a key, or if the call fails, a **built-in writer** composes prompts from the same
-measurements. Plans are cached per video and seed, so re-running reuses the same prompts (and
-Stable Audio's cache); a new seed asks for fresh ideas.
+The **prompt writer** turns all of that into Stable Audio prompts: one sound per kind of move
+(the strongest kinds first, weighted by how hard the moves hit), a beat per style section shaped by
+how the dancer moves there, and a fill groove. The beats use the song's genre, instruments, tempo
+and key so they blend with it, and stay instrumental so the song's vocal stays on top. Every prompt
+can be rewritten and re-generated clip by clip in the **Studio** tab.
 
 ### Where Stable Audio 3 is used
 

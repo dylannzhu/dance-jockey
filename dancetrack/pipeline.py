@@ -35,7 +35,7 @@ from .music import (
     quiet_regions,
 )
 from .sections import Section, fmt_time, format_sections, intersect_sections, subtract_sections, suggest_sections
-from .prompt_writer import CLAUDE_MODEL, MAX_SOUNDS, PromptPlan, claude_available, write_prompts
+from .prompt_writer import MAX_SOUNDS, PromptPlan, write_prompts
 from .stems import STEMS, separate
 from .stable_audio import MAX_SECONDS, MIN_INPUT_SECONDS, StableAudioError
 from .styles import ROLES, SOUND_WEIGHTS, get_style
@@ -160,7 +160,7 @@ class GenerateSettings:
     stem_mode: str = "auto"  # auto (the auto-mixer decides) | manual (stem_levels_db)
     stem_levels_db: dict[str, float] = field(default_factory=lambda: {"vocals": 0.0, "drums": -12.0, "bass": -6.0, "other": -4.0})
     master_target: str | None = "stage"  # key of LOUDNESS_TARGETS, or None to keep the level (peak-safe only)
-    prompt_writer: str = "auto"  # auto (Claude when a key is set, else built-in) | builtin
+    prompt_writer: str = "builtin"  # the built-in writer; "auto" would ask Claude when a key is set (unused)
 
 
 @dataclass
@@ -653,13 +653,7 @@ def summary_markdown(analysis: Analysis, settings: GenerateSettings) -> str:
         lines.insert(2, f"**Song (AI listening):** {heard}{' · ' if heard and key else ''}{f'key {key}' if key else ''}")
     elif getattr(a, "listening_error", None):
         lines.insert(2, f"**Song (AI listening):** unavailable ({a.listening_error})")
-    if settings.prompt_writer == "builtin":
-        writer = "the built-in writer"
-    elif claude_available():
-        writer = f"Claude ({CLAUDE_MODEL}), from the song and the moves measured above"
-    else:
-        writer = "the built-in writer (add ANTHROPIC_API_KEY to .env to have Claude write them)"
-    lines.append(f"**Prompts:** written for this video by {writer}")
+    lines.append("**Prompts:** written for this video from the song and the moves measured above")
     if not whole_video(a, plan.regions):
         lines.insert(1, f"**Editing only:** {format_sections(plan.regions)} (everything else keeps the original audio)")
     if a.music.silent:

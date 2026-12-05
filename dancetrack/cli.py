@@ -35,7 +35,6 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--stems", default=None, metavar="V,D,B,O",
                    help="manual stem levels in dB for vocals,drums,bass,other (default: the auto-mixer decides)")
     p.add_argument("--master", default="stage", choices=["stage", "loud", "reference", "off"])
-    p.add_argument("--builtin-prompts", action="store_true", help="don't ask Claude to write the prompts")
     p.add_argument("--analyze-only", action="store_true")
     args = p.parse_args(argv)
 
@@ -63,7 +62,6 @@ def main(argv: list[str] | None = None) -> int:
         separate_stems=not args.no_stems,
         stem_mode="manual" if args.stems else "auto",
         master_target=None if args.master == "off" else args.master,
-        prompt_writer="builtin" if args.builtin_prompts else "auto",
     )
     if args.stems:
         values = [float(v) for v in args.stems.split(",")]

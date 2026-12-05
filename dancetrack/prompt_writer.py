@@ -321,7 +321,7 @@ def write_prompts(context: dict, style: Style, tempo: float, variation: int, pre
     """Prompts for this video. Uses Claude when available, otherwise (or on failure) the built-in writer."""
     payload = {**context, "variation": variation, "max_sounds": MAX_SOUNDS}
     if not prefer_claude:
-        return builtin_plan(context, style, tempo, "selected in settings")
+        return builtin_plan(context, style, tempo)
     if not claude_available():
         return builtin_plan(context, style, tempo, "no ANTHROPIC_API_KEY set")
 
