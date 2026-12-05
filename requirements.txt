@@ -1,0 +1,11 @@
+gradio>=6.0
+numpy
+scipy
+librosa>=0.11
+soundfile
+mediapipe>=0.10.20
+opencv-python
+imageio-ffmpeg
+matplotlib
+requests
+python-dotenv
