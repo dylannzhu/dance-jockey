@@ -1,8 +1,8 @@
 """Command-line runner, handy for testing without the UI.
 
-    python -m dancetrack.cli dance.mp4 --style vogue --offline
-    python -m dancetrack.cli dance.mp4 --style vogue --sections "0:42-1:05"
-    python -m dancetrack.cli dance.mp4 --style vogue --only "0:30-1:20"
+    python -m dancetrack.cli dance.mp4 --offline              # the dance style is detected
+    python -m dancetrack.cli dance.mp4 --sections "0:42-1:05"
+    python -m dancetrack.cli dance.mp4 --only "0:30-1:20" --style breaking   # override the detection
 """
 
 from __future__ import annotations
@@ -13,14 +13,14 @@ import sys
 from .pipeline import GenerateSettings, analyze, generate, summary_markdown
 from .plotting import timeline_figure
 from .sections import format_sections, intersect_sections, parse_sections
-from .styles import CUSTOM_KEY, PRESETS
+from .styles import PRESETS
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description="Re-score a dance video with Stable Audio 3.")
     p.add_argument("video")
-    p.add_argument("--style", default="vogue", choices=[*PRESETS, CUSTOM_KEY])
-    p.add_argument("--prompt", default="", help="extra style prompt (the whole style for --style custom)")
+    p.add_argument("--style", default="auto", choices=["auto", *PRESETS], help="auto: detect it from the dance")
+    p.add_argument("--prompt", default="", help="music notes added to every prompt, e.g. 'dark, cinematic'")
     p.add_argument("--sections", default=None, help='e.g. "0:42-1:05, 1:30-1:45" (default: auto-detect)')
     p.add_argument("--only", default=None, help='edit only these parts, e.g. "0:30-1:20"; the rest stays original')
     p.add_argument("--sfx", default="gaps", choices=["gaps", "all", "sections", "off"])
@@ -41,14 +41,15 @@ def main(argv: list[str] | None = None) -> int:
     def progress(f: float, desc: str) -> None:
         print(f"\r[{f:4.0%}] {desc:<40}", end="", file=sys.stderr, flush=True)
 
-    analysis = analyze(args.video, args.style, args.prompt, args.sensitivity, progress=progress)
+    analysis = analyze(args.video, args.prompt, args.sensitivity, progress=progress,
+                       style_key=None if args.style == "auto" else args.style)
     print(file=sys.stderr)
     only = parse_sections(args.only, analysis.duration) if args.only else []
     sections = parse_sections(args.sections, analysis.duration) if args.sections else analysis.suggestions
     if only:
         sections = intersect_sections(sections, only, min_len=0.5)
     settings = GenerateSettings(
-        style_key=args.style,
+        style_key=analysis.style_key,
         extra_prompt=args.prompt,
         sections=sections,
         edit_regions=only,

@@ -5,10 +5,22 @@
 const S = {
   state: null, pps: 60, sel: new Set(), snap: "beat", busy: 0, queue: Promise.resolve(),
   drag: null, raf: 0, root: null, follow: true, lastPreview: "", fitted: false,
+  sideTab: "create", draft: { prompt: "", kind: "hit", weight: "medium", seconds: 8 }, dragItem: null,
 };
-const COLORS = ["#F2557F", "#F0904A", "#5CC593", "#E6C85A", "#5AA6E0", "#C77DDB", "#4FD1C5", "#FF8A65"];
-const LAYER_COLOR = { beats: "#A77BDB", fills: "#5AA6E0" };
-const LANE_H = { sfx: 72, beats: 64, fills: 52 };
+// Muted hues that sit with the palette (#222831 / #393E46 / #948979 / #DFD0B8) but stay easy to tell apart.
+const COLORS = ["#C98B8B", "#D2A065", "#8FB39A", "#B8AD9C", "#8AA6C1", "#A895C2", "#7FB3AE", "#C77F62"];
+const LAYER_COLOR = { beats: "#A895C2", fills: "#8AA6C1", custom: "#7FB3AE" };
+const LANE_H = { sfx: 72, beats: 64, fills: 52, custom: 60 };
+const KINDS = [
+  ["hit", "One-shot hit", "A single hit for a move: boom, clap, whoosh-hit, glass smash… Lands on the sound-effects lane."],
+  ["loop", "Loop / beat", "A beat or musical loop, stretched to the song's tempo and starting on its first beat."],
+  ["sound", "Sound / texture", "Anything longer, kept whole: risers, ambience, a vocal chop, a crowd cheer, a synth swell."],
+];
+const IDEAS = {
+  hit: ["deep cinematic boom with sub drop", "crisp finger snap, dry", "glass shatter impact", "punchy 808 kick with short tail"],
+  loop: ["funky breakbeat drums with open hi-hats", "dark trap beat, rolling hi-hats, heavy 808", "afrobeats percussion groove, shakers and congas", "deep house groove, warm bass"],
+  sound: ["rising white-noise riser, 4 seconds, building tension", "stadium crowd cheering and clapping", "airy synth swell, dreamy pad", "vinyl rewind scratch"],
+};
 const ORIG_H = 52;
 const SNAPS = [["off", "Snap: off"], ["hits", "Snap: dance hits"], ["beat", "Snap: beat"], ["half", "Snap: 1/2 beat"], ["quarter", "Snap: 1/4 beat"]];
 
@@ -103,6 +115,12 @@ function updateBusy() {
   if (!S.root) return;
   S.root.classList.toggle("st-busy", S.busy > 0);
   qa(".st-needs-idle").forEach((b) => (b.disabled = S.busy > 0));
+  if (S.state) {
+    const u = q(".st-undo"), r = q(".st-redo");
+    if (u) u.disabled = !S.state.can_undo || S.busy > 0;
+    if (r) r.disabled = !S.state.can_redo || S.busy > 0;
+    updateTools();
+  }
 }
 
 // ------------------------------------------------------------------------------------ layout
@@ -135,6 +153,12 @@ function mount(state) {
     '<span class="st-sep"></span>' +
     '<button class="st-btn st-undo st-needs-idle" title="Undo (Ctrl+Z)">↶ Undo</button>' +
     '<button class="st-btn st-redo st-needs-idle" title="Redo (Ctrl+Shift+Z)">↷ Redo</button>' +
+    '<span class="st-sep"></span>' +
+    '<button class="st-btn st-t-split st-needs-idle" title="Split at the playhead (S): the selected clips, or every clip under the playhead">✂ Split</button>' +
+    '<button class="st-btn st-t-copy st-needs-idle" title="Copy (Ctrl+C)">Copy</button>' +
+    '<button class="st-btn st-t-cut st-needs-idle" title="Cut (Ctrl+X)">Cut</button>' +
+    '<button class="st-btn st-t-paste st-needs-idle" title="Paste at the playhead (Ctrl+V)">Paste</button>' +
+    '<button class="st-btn st-danger st-t-del st-needs-idle" title="Delete (Del)">Delete</button>' +
     '<span class="st-status"></span>' +
     "</div>" +
     '<div class="st-arr">' +
@@ -145,12 +169,18 @@ function mount(state) {
     '<div class="st-panels">' +
     '<div class="st-panel st-video-panel"><div class="st-panel-title">Picture</div><video class="st-video" muted playsinline preload="auto"></video></div>' +
     '<div class="st-panel st-inspector"></div>' +
-    '<div class="st-panel st-sounds"></div>' +
+    '<div class="st-panel st-side"><div class="st-tabs">' +
+    '<button class="st-tab" data-tab="create">✨ Create</button><button class="st-tab" data-tab="sounds">Sounds</button></div>' +
+    '<div class="st-side-body"></div></div>' +
     "</div>" +
     '<audio class="st-audio" preload="auto"></audio><audio class="st-audition" preload="auto"></audio>' +
-    '<div class="st-help">Drag clips to move them (hold <b>Alt</b> to skip snapping) · Shift-click to select several · ' +
-    "Double-click the sound-effects lane to add the selected sound there · <b>Del</b> deletes · <b>Ctrl+D</b> duplicates at the playhead · " +
-    "<b>Space</b> plays. Greyed-out parts are outside the parts you chose to edit and stay untouched.</div>";
+    '<div class="st-menu" hidden></div>' +
+    "<details class=\"st-help\"><summary>Shortcuts &amp; mouse</summary><b>Move:</b> drag a clip (hold <b>Alt</b> to skip snapping) · <b>Trim:</b> drag a clip's left or right edge · " +
+    "<b>Volume:</b> drag the line across a clip up or down · <b>Fade:</b> drag the dots in a clip's top corners · " +
+    "<b>Select:</b> click, Shift-click, drag a box on empty space, <b>Ctrl+A</b> · <b>Right-click</b> for more · " +
+    "<b>S</b> split · <b>Ctrl+C / X / V</b> copy, cut, paste at the playhead · <b>Ctrl+D</b> duplicate · <b>Del</b> delete · " +
+    "<b>← →</b> nudge (Shift: a beat) · <b>↑ ↓</b> volume ±1 dB · <b>M</b> mute · <b>Space</b> play. " +
+    "<b>✨ Create:</b> prompt Stable Audio for a new sound, then drag it from the list onto the timeline. Click empty space to move the playhead. Double-click the sound-effects lane to add a sound. Greyed-out parts are outside the parts you chose to edit and stay untouched.</details>";
 
   q(".st-snap").value = S.snap;
   q(".st-video").src = state.video_url;
@@ -174,14 +204,30 @@ function renderAll() {
   renderHeads();
   renderLanes();
   renderInspector();
-  renderSounds();
+  renderSide();
   updateBusy();
   q(".st-undo").disabled = !S.state.can_undo || S.busy > 0;
   q(".st-redo").disabled = !S.state.can_redo || S.busy > 0;
+  updateTools();
+}
+
+function updateTools() {
+  if (!S.root || !S.state) return;
+  const idle = S.busy === 0, has = selectedIds().length > 0;
+  const set = (cls, on) => { const b = q(cls); if (b) b.disabled = !on; };
+  set(".st-t-copy", idle && has);
+  set(".st-t-cut", idle && has);
+  set(".st-t-del", idle && has);
+  set(".st-t-paste", idle && S.state.clipboard > 0);
+  set(".st-t-split", idle);
+}
+
+function selectedIds() {
+  return [...S.sel].filter((id) => clipById(id));
 }
 
 function trackOrder() {
-  return S.state.tracks.filter((t) => isOrig(t.id) || S.state.clips.some((c) => c.track === t.id) || t.id === "sfx");
+  return S.state.tracks.filter((t) => isOrig(t.id) || S.state.clips.some((c) => c.track === t.id) || t.id === "sfx" || t.id === "custom");
 }
 
 function renderHeads() {
@@ -221,12 +267,15 @@ function renderLanes() {
     lane.innerHTML = grid;
     if (isOrig(t.id)) {
       const peaks = st.orig_peaks[t.id] || [];
-      const w = el('<div class="st-orig" style="width:' + st.duration * pps + 'px">' + waveSvg(peaks, "#948979", t.mute ? 0.25 : 0.7) + "</div>");
+      const w = el('<div class="st-orig" style="width:' + st.duration * pps + 'px">' + waveSvg(peaks, "#6E675B", t.mute ? 0.3 : 0.9) + "</div>");
       lane.appendChild(w);
     }
     lane.insertAdjacentHTML("beforeend", locked);
     if (t.id === "sfx") lane.ondblclick = (e) => addSoundAt(e, lane);
-    lane.onmousedown = (e) => { if (e.target === lane || e.target.classList.contains("st-gridline")) { if (!e.shiftKey) { S.sel.clear(); renderSelection(); } } };
+    lane.onmousedown = (e) => { if (e.button === 0 && isLaneBg(e, lane)) startMarquee(e); };
+    lane.oncontextmenu = (e) => { if (isLaneBg(e, lane)) laneMenu(e, lane, t.id); };
+    lane.ondragover = (e) => dragOver(e, t.id);
+    lane.ondrop = (e) => dropOn(e, t.id);
     lanes.appendChild(lane);
   }
   for (const c of st.clips) placeClip(c);
@@ -268,37 +317,65 @@ function placeClip(c) {
   const lane = q('.st-lane[data-track="' + c.track + '"]');
   if (!lane) return;
   const pps = S.pps;
-  const color = c.track === "sfx" ? soundColor(c.sound) : LAYER_COLOR[c.track] || "#A77BDB";
+  const color = c.track === "sfx" ? soundColor(c.sound) : LAYER_COLOR[c.track] || "#A895C2";
   const w = Math.max(6, c.length * pps);
   const node = el(
-    '<div class="st-clip' + (c.mute ? " muted" : "") + '" data-id="' + c.id + '" style="left:' + c.start * pps + "px;width:" + w +
+    '<div class="st-clip' + (c.mute ? " muted" : "") + (isTrimmed(c) ? " trimmed" : "") + '" data-id="' + c.id + '" style="left:' + c.start * pps + "px;width:" + w +
     "px;--clip:" + color + '">' +
-    '<div class="st-clip-label">' + esc(c.label) + (c.gain_db ? ' <span class="st-clip-db">' + db(c.gain_db) + "</span>" : "") + "</div>" +
-    waveSvg(c.peaks, color, 0.9) +
-    (c.track === "sfx" ? '<div class="st-clip-hit" style="left:' + c.lead * pps + 'px"></div>' : "") +
-    (c.fade_in ? '<div class="st-fade-in" style="width:' + Math.min(w / 2, c.fade_in * pps) + 'px"></div>' : "") +
-    (c.fade_out ? '<div class="st-fade-out" style="width:' + Math.min(w / 2, c.fade_out * pps) + 'px"></div>' : "") +
+    '<div class="st-clip-label">' + (c.mute ? "🔇 " : "") + esc(c.label) + (c.gain_db ? ' <span class="st-clip-db">' + db(c.gain_db) + "</span>" : "") + "</div>" +
+    '<div class="st-clip-wave" style="left:' + -c.offset * pps + "px;width:" + c.src_len * pps + 'px">' + waveSvg(c.peaks, color, 0.9) + "</div>" +
+    (c.track === "sfx" && c.lead > 0 ? '<div class="st-clip-hit" style="left:' + c.lead * pps + 'px"></div>' : "") +
+    '<div class="st-fade-in" style="width:' + fadePx(c.fade_in, w) + 'px"></div>' +
+    '<div class="st-fade-out" style="width:' + fadePx(c.fade_out, w) + 'px"></div>' +
+    '<div class="st-gainline" style="top:' + gainTop(c.gain_db) + '" title="Drag up or down to change this clip&#39;s volume"></div>' +
+    '<div class="st-fh st-fh-in" style="left:' + fadePx(c.fade_in, w) + 'px" title="Drag to fade in"></div>' +
+    '<div class="st-fh st-fh-out" style="right:' + fadePx(c.fade_out, w) + 'px" title="Drag to fade out"></div>' +
+    '<div class="st-trim st-trim-l" title="Drag to trim the start"></div><div class="st-trim st-trim-r" title="Drag to trim the end"></div>' +
     "</div>"
   );
-  node.title = (c.track === "sfx" ? "Hits at " + fmt(c.start + c.lead) : fmt(c.start) + " – " + fmt(c.start + c.length)) + " · drag to move";
+  node.title = (c.track === "sfx" ? "Hits at " + fmt(c.start + c.lead) : fmt(c.start) + " – " + fmt(c.start + c.length)) +
+    " · " + db(c.gain_db) + " · drag to move, right-click for more";
   node.onmousedown = (e) => startDrag(e, c);
   node.ondblclick = (e) => { e.stopPropagation(); auditionClip(c); };
+  node.oncontextmenu = (e) => clipMenu(e, c);
   lane.appendChild(node);
 }
+
+// Volume line: +12 dB at the top of the waveform area, -40 dB at the bottom.
+const GAIN_MAX = 12, GAIN_MIN = -40;
+const gainFrac = (g) => (GAIN_MAX - Math.max(GAIN_MIN, Math.min(GAIN_MAX, g))) / (GAIN_MAX - GAIN_MIN);
+const gainTop = (g) => "calc(14px + (100% - 17px) * " + gainFrac(g).toFixed(4) + ")";
+const fadePx = (f, w) => Math.min(w / 2, (f || 0) * S.pps);
+const isTrimmed = (c) => c.offset > 1e-4 || c.length < c.src_len - 1e-3;
 
 function renderSelection() {
   qa(".st-clip").forEach((n) => n.classList.toggle("sel", S.sel.has(n.dataset.id)));
   renderInspector();
+  updateTools();
 }
 
 // ------------------------------------------------------------------------------------ dragging
+
+function dragWindow(move, up) {
+  const stop = (ev) => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", stop); up(ev); };
+  window.addEventListener("mousemove", move);
+  window.addEventListener("mouseup", stop);
+}
 
 function startDrag(e, c) {
   if (e.button !== 0) return;
   e.preventDefault();
   e.stopPropagation();
-  if (e.shiftKey) { S.sel.has(c.id) ? S.sel.delete(c.id) : S.sel.add(c.id); renderSelection(); return; }
+  hideMenu();
+  S.root.focus({ preventScroll: true });
+  if (e.shiftKey || e.ctrlKey || e.metaKey) { S.sel.has(c.id) ? S.sel.delete(c.id) : S.sel.add(c.id); renderSelection(); return; }
   if (!S.sel.has(c.id)) { S.sel.clear(); S.sel.add(c.id); renderSelection(); }
+  const cls = e.target.classList;
+  if (cls.contains("st-trim-l")) return startTrim(e, c, "start");
+  if (cls.contains("st-trim-r")) return startTrim(e, c, "end");
+  if (cls.contains("st-gainline")) return startGain(e, c);
+  if (cls.contains("st-fh-in")) return startFade(e, c, "fade_in");
+  if (cls.contains("st-fh-out")) return startFade(e, c, "fade_out");
   const ids = Array.from(S.sel).filter((id) => clipById(id));
   const origin = Object.fromEntries(ids.map((id) => [id, clipById(id).start]));
   const x0 = e.clientX;
@@ -327,6 +404,238 @@ function startDrag(e, c) {
   window.addEventListener("mouseup", up);
 }
 
+function clipNode(id) {
+  return q('.st-clip[data-id="' + id + '"]');
+}
+
+function startTrim(e, c, edge) {
+  const node = clipNode(c.id), wave = q(".st-clip-wave", node);
+  const x0 = e.clientX, end = c.start + c.length;
+  const minStart = c.start - c.offset, maxEnd = c.start - c.offset + c.src_len;
+  const from = edge === "start" ? c.start : end;
+  let t = from, moved = false;
+  dragWindow((ev) => {
+    moved = moved || Math.abs(ev.clientX - x0) > 2;
+    if (!moved) return;
+    t = snapTime(from + (ev.clientX - x0) / S.pps, ev.altKey);
+    if (edge === "start") {
+      t = Math.max(minStart, Math.min(end - 0.02, t));
+      node.style.left = t * S.pps + "px";
+      node.style.width = (end - t) * S.pps + "px";
+      wave.style.left = -(c.offset + t - c.start) * S.pps + "px";
+      setStatus("Starts at " + fmt(t) + " · " + (end - t).toFixed(2) + " s long", "");
+    } else {
+      t = Math.max(c.start + 0.02, Math.min(maxEnd, t));
+      node.style.width = (t - c.start) * S.pps + "px";
+      setStatus("Ends at " + fmt(t) + " · " + (t - c.start).toFixed(2) + " s long", "");
+    }
+  }, () => {
+    if (moved && Math.abs(t - from) > 1e-4) send({ op: "trim", id: c.id, edge, time: t }, "Trimming…");
+  });
+}
+
+function startGain(e, c) {
+  const node = clipNode(c.id), line = q(".st-gainline", node);
+  const h = Math.max(10, node.clientHeight - 17);
+  const ids = selectedIds();
+  const y0 = e.clientY;
+  let value = c.gain_db;
+  node.classList.add("st-gain-drag");
+  dragWindow((ev) => {
+    value = c.gain_db - ((ev.clientY - y0) / h) * (GAIN_MAX - GAIN_MIN) * (ev.shiftKey ? 0.2 : 1);
+    value = Math.max(GAIN_MIN, Math.min(GAIN_MAX, Math.round(value * 2) / 2));
+    if (Math.abs(value) < 0.6 && !ev.altKey) value = 0;
+    line.style.top = gainTop(value);
+    const d = value - c.gain_db;
+    setStatus("Volume " + db(value) + (ids.length > 1 ? " (" + (d >= 0 ? "+" : "") + d.toFixed(1) + " dB on " + ids.length + " clips)" : "") + " · hold Shift for fine steps", "");
+  }, () => {
+    node.classList.remove("st-gain-drag");
+    const delta = value - c.gain_db;
+    if (Math.abs(delta) < 1e-3) return;
+    if (ids.length > 1) send({ op: "gain", ids, delta }, "Changing volume…");
+    else send({ op: "gain", id: c.id, db: value }, "Changing volume…");
+  });
+}
+
+function startFade(e, c, which) {
+  const node = clipNode(c.id);
+  const w = node.clientWidth;
+  const shade = q(which === "fade_in" ? ".st-fade-in" : ".st-fade-out", node);
+  const handle = q(which === "fade_in" ? ".st-fh-in" : ".st-fh-out", node);
+  const x0 = e.clientX, start = c[which] || 0;
+  let value = start;
+  dragWindow((ev) => {
+    const dx = (ev.clientX - x0) * (which === "fade_in" ? 1 : -1);
+    value = Math.max(0, Math.min(Math.min(8, c.length / 2), start + dx / S.pps));
+    value = Math.round(value * 100) / 100;
+    const px = fadePx(value, w);
+    shade.style.width = px + "px";
+    handle.style[which === "fade_in" ? "left" : "right"] = px + "px";
+    setStatus((which === "fade_in" ? "Fade in " : "Fade out ") + value.toFixed(2) + " s", "");
+  }, () => {
+    if (Math.abs(value - start) < 1e-3) return;
+    send({ op: "fade", id: c.id, [which]: value }, "Setting fade…");
+  });
+}
+
+function isLaneBg(e, lane) {
+  const cls = e.target.classList;
+  return e.target === lane || cls.contains("st-gridline") || cls.contains("st-orig") || cls.contains("st-locked");
+}
+
+function timeAt(e) {
+  const r = q(".st-lanes").getBoundingClientRect();
+  return Math.max(0, Math.min(S.state.duration, (e.clientX - r.left) / S.pps));
+}
+
+function startMarquee(e) {
+  e.preventDefault();
+  hideMenu();
+  S.root.focus({ preventScroll: true });
+  const lanes = q(".st-lanes"), r0 = lanes.getBoundingClientRect();
+  const x0 = e.clientX - r0.left, y0 = e.clientY - r0.top;
+  const keep = e.shiftKey || e.ctrlKey || e.metaKey ? new Set(S.sel) : new Set();
+  let box = null;
+  dragWindow((ev) => {
+    const r = lanes.getBoundingClientRect();
+    const x1 = ev.clientX - r.left, y1 = ev.clientY - r.top;
+    if (!box && Math.hypot(x1 - x0, y1 - y0) < 4) return;
+    if (!box) { box = el('<div class="st-marquee"></div>'); lanes.appendChild(box); }
+    Object.assign(box.style, {
+      left: Math.min(x0, x1) + "px", top: Math.min(y0, y1) + "px", width: Math.abs(x1 - x0) + "px", height: Math.abs(y1 - y0) + "px",
+    });
+    S.sel = new Set(keep);
+    const br = box.getBoundingClientRect();
+    qa(".st-clip", lanes).forEach((n) => {
+      const cr = n.getBoundingClientRect();
+      if (cr.right > br.left && cr.left < br.right && cr.bottom > br.top && cr.top < br.bottom) S.sel.add(n.dataset.id);
+      n.classList.toggle("sel", S.sel.has(n.dataset.id));
+    });
+  }, (ev) => {
+    if (box) { box.remove(); renderSelection(); return; }
+    // A plain click on empty space: clear the selection and move the playhead there.
+    if (!keep.size) { S.sel.clear(); renderSelection(); }
+    setTime(snapTime(timeAt(ev), ev.altKey));
+  });
+}
+
+// ------------------------------------------------------------------------------------ context menu
+
+function showMenu(e, items) {
+  e.preventDefault();
+  e.stopPropagation();
+  const menu = q(".st-menu");
+  menu.innerHTML = items.map((it, i) => it === "-" ? '<div class="st-menu-sep"></div>' :
+    '<button class="st-menu-item" data-i="' + i + '"' + (it.disabled || S.busy ? " disabled" : "") + "><span>" + esc(it.label) + "</span>" +
+    (it.key ? '<span class="st-menu-key">' + esc(it.key) + "</span>" : "") + "</button>").join("");
+  qa(".st-menu-item", menu).forEach((b) => (b.onclick = () => { hideMenu(); items[+b.dataset.i].run(); }));
+  menu.hidden = false;
+  const root = S.root.getBoundingClientRect();
+  menu.style.left = Math.max(0, Math.min(e.clientX - root.left, root.width - menu.offsetWidth - 4)) + "px";
+  menu.style.top = e.clientY - root.top + "px";
+}
+
+function hideMenu() {
+  const menu = S.root && q(".st-menu");
+  if (menu) menu.hidden = true;
+}
+
+function clipMenu(e, c) {
+  if (!S.sel.has(c.id)) { S.sel.clear(); S.sel.add(c.id); renderSelection(); }
+  const ids = selectedIds(), n = ids.length, many = n > 1 ? " (" + n + " clips)" : "";
+  const t = snapTime(timeAt(e), e.altKey);
+  showMenu(e, [
+    { label: "✂ Split here at " + fmt(t), run: () => send({ op: "split", time: t, ids }, "Splitting…") },
+    { label: "✂ Split at playhead", key: "S", run: () => splitAtPlayhead() },
+    "-",
+    { label: "Copy" + many, key: "Ctrl+C", run: () => copySelected() },
+    { label: "Cut" + many, key: "Ctrl+X", run: () => cutSelected() },
+    { label: "Paste at playhead", key: "Ctrl+V", disabled: !S.state.clipboard, run: () => pasteAt(currentTime()) },
+    { label: "Duplicate at playhead", key: "Ctrl+D", disabled: n !== 1, run: () => duplicateAtPlayhead(c) },
+    "-",
+    { label: (c.mute ? "Unmute" : "Mute") + many, key: "M", run: () => muteSelected() },
+    { label: "Volume +3 dB" + many, key: "↑", run: () => send({ op: "gain", ids, delta: 3 }, "Changing volume…") },
+    { label: "Volume −3 dB" + many, key: "↓", run: () => send({ op: "gain", ids, delta: -3 }, "Changing volume…") },
+    { label: "Reset volume to 0 dB" + many, run: () => send({ op: "gain", clips: ids.map((id) => ({ id, db: 0 })) }, "Changing volume…") },
+    { label: "Restore full length", disabled: n !== 1 || !isTrimmed(c), run: () => send({ op: "trim", id: c.id, reset: true }, "Restoring…") },
+    "-",
+    { label: "▶ Listen", run: () => auditionClip(c) },
+    { label: "Delete" + many, key: "Del", run: () => deleteSelected() },
+  ]);
+}
+
+function laneMenu(e, lane, track) {
+  const t = snapTime(timeAt(e), e.altKey);
+  const items = [
+    { label: "Move playhead to " + fmt(t), run: () => setTime(t) },
+    { label: "Paste here", key: "Ctrl+V", disabled: !S.state.clipboard, run: () => pasteAt(t) },
+    { label: "✂ Split every clip here", run: () => send({ op: "split", time: t }, "Splitting…") },
+  ];
+  if (track === "sfx" && S.state.sounds.length) {
+    items.push("-");
+    for (const s of S.state.sounds) items.push({ label: "Add '" + s.id + "' here", run: () => send({ op: "add_sound", sound: s.id, hit: t }, "Adding…") });
+  }
+  items.push("-", { label: "Select all clips", key: "Ctrl+A", run: () => selectAll() });
+  showMenu(e, items);
+}
+
+// ------------------------------------------------------------------------------------ drag & drop from the side panel
+
+function dropTrack(item, laneTrack) {
+  if (item.hit) return "sfx";
+  return ["beats", "fills", "custom"].includes(laneTrack) ? laneTrack : "custom";
+}
+
+function dragOver(e, laneTrack) {
+  const item = S.dragItem;
+  if (!item || !S.state) return;
+  e.preventDefault();
+  e.dataTransfer.dropEffect = "copy";
+  const track = dropTrack(item, laneTrack);
+  const lane = q('.st-lane[data-track="' + track + '"]');
+  if (!lane) return;
+  const t = snapTime(timeAt(e), e.altKey);
+  const start = item.hit ? t - item.lead : t;
+  let ghost = q(".st-drop-ghost");
+  if (!ghost) { ghost = el('<div class="st-drop-ghost"><span></span></div>'); q(".st-lanes").appendChild(ghost); }
+  Object.assign(ghost.style, {
+    left: start * S.pps + "px", width: Math.max(6, item.seconds * S.pps) + "px", top: lane.offsetTop + 4 + "px", height: lane.offsetHeight - 8 + "px",
+  });
+  q("span", ghost).textContent = item.label + " · " + (item.hit ? "hits at " : "starts at ") + fmt(t);
+  setStatus("Drop to place '" + item.label + "' at " + fmt(t) + (item.hit ? "" : " on " + (S.state.tracks.find((x) => x.id === track) || {}).name), "");
+}
+
+function clearGhost() {
+  const g = S.root && q(".st-drop-ghost");
+  if (g) g.remove();
+}
+
+function dropOn(e, laneTrack) {
+  const item = S.dragItem;
+  clearGhost();
+  if (!item || !S.state) return;
+  e.preventDefault();
+  S.dragItem = null;
+  const t = snapTime(timeAt(e), e.altKey);
+  placeItem(item, t, dropTrack(item, laneTrack));
+}
+
+function placeItem(item, t, track) {
+  if (item.type === "sound") send({ op: "add_sound", sound: item.id, hit: t }, "Adding…");
+  else send({ op: "place", asset: item.id, time: t, track: track || "custom" }, "Placing…");
+}
+
+function makeDraggable(node, item) {
+  node.draggable = true;
+  node.ondragstart = (e) => {
+    S.dragItem = item;
+    e.dataTransfer.effectAllowed = "copy";
+    e.dataTransfer.setData("text/plain", item.label);
+    node.classList.add("dragging");
+  };
+  node.ondragend = () => { S.dragItem = null; clearGhost(); node.classList.remove("dragging"); };
+}
+
 function addSoundAt(e, lane) {
   if (e.target !== lane && !e.target.classList.contains("st-gridline")) return;
   const r = lane.getBoundingClientRect();
@@ -353,11 +662,28 @@ function renderInspector() {
     return;
   }
   if (sel.length > 1) {
+    const ids = sel.map((c) => c.id);
     box.innerHTML = '<div class="st-panel-title">' + sel.length + " clips selected</div>" +
-      '<div class="st-row"><button class="st-btn st-i-mute st-needs-idle">Mute / unmute</button>' +
+      '<label class="st-field">Volume <input class="st-i-rel" type="range" min="-24" max="24" step="0.5" value="0">' +
+      '<span class="st-i-gain-val">±0 dB</span></label>' +
+      '<div class="st-row st-fades"><label>Fade in <input class="st-i-fin" type="number" min="0" max="8" step="0.05" placeholder="–"> s</label>' +
+      '<label>Fade out <input class="st-i-fout" type="number" min="0" max="8" step="0.05" placeholder="–"> s</label></div>' +
+      '<div class="st-row"><button class="st-btn st-i-split st-needs-idle">✂ Split at playhead</button>' +
+      '<button class="st-btn st-i-copy st-needs-idle">Copy</button><button class="st-btn st-i-cut st-needs-idle">Cut</button>' +
+      '<button class="st-btn st-i-reset st-needs-idle">Reset volume</button></div>' +
+      '<div class="st-row"><button class="st-btn st-i-mute st-needs-idle">' + (sel.every((c) => c.mute) ? "Unmute" : "Mute") + " all</button>" +
       '<button class="st-btn st-danger st-i-del st-needs-idle">Delete</button></div>' +
-      '<div class="st-muted">Drag any of them to move them together.</div>';
-    q(".st-i-mute", box).onclick = () => sel.forEach((c) => send({ op: "mute", id: c.id }));
+      '<div class="st-muted">Drag any of them to move them together. The volume slider moves every selected clip up or down by the same amount.</div>';
+    const rel = q(".st-i-rel", box);
+    rel.oninput = () => (q(".st-i-gain-val", box).textContent = (+rel.value > 0 ? "+" : +rel.value < 0 ? "" : "±") + (+rel.value).toFixed(1) + " dB");
+    rel.onchange = () => { if (+rel.value) send({ op: "gain", ids, delta: +rel.value }, "Changing volume…"); };
+    q(".st-i-reset", box).onclick = () => send({ op: "gain", clips: ids.map((id) => ({ id, db: 0 })) }, "Changing volume…");
+    q(".st-i-fin", box).onchange = (e) => send({ op: "fade", ids, fade_in: +e.target.value }, "Setting fade…");
+    q(".st-i-fout", box).onchange = (e) => send({ op: "fade", ids, fade_out: +e.target.value }, "Setting fade…");
+    q(".st-i-split", box).onclick = () => splitAtPlayhead();
+    q(".st-i-copy", box).onclick = () => copySelected();
+    q(".st-i-cut", box).onclick = () => cutSelected();
+    q(".st-i-mute", box).onclick = () => muteSelected();
     q(".st-i-del", box).onclick = () => deleteSelected();
     updateBusy();
     return;
@@ -374,10 +700,18 @@ function renderInspector() {
     '<button class="st-btn st-i-nudge" data-d="0.01" title="Forward 10 ms">10ms ▶</button>' +
     '<button class="st-btn st-i-nudge" data-d="beat" title="Forward one beat">beat ⇥</button></div>';
   html += '<div class="st-row">' +
-    '<button class="st-btn st-i-mute st-needs-idle">' + (c.mute ? "Unmute" : "Mute") + "</button>" +
-    '<button class="st-btn st-i-dup st-needs-idle" title="Ctrl+D">Duplicate at playhead</button>' +
+    '<button class="st-btn st-i-split st-needs-idle" title="S">✂ Split at playhead</button>' +
+    '<button class="st-btn st-i-copy st-needs-idle" title="Ctrl+C">Copy</button>' +
+    '<button class="st-btn st-i-cut st-needs-idle" title="Ctrl+X">Cut</button>' +
+    '<button class="st-btn st-i-dup st-needs-idle" title="Ctrl+D">Duplicate at playhead</button></div>';
+  html += '<div class="st-row">' +
+    '<button class="st-btn st-i-mute st-needs-idle" title="M">' + (c.mute ? "Unmute" : "Mute") + "</button>" +
     '<button class="st-btn st-i-play">▶ Listen</button>' +
+    '<button class="st-btn st-i-untrim st-needs-idle" title="Undo the trim on this clip">Restore full length</button>' +
     '<button class="st-btn st-danger st-i-del st-needs-idle">Delete</button></div>';
+  html += '<div class="st-row st-fades"><label>Fade in <input class="st-i-fin" type="number" min="0" max="8" step="0.05" value="' + (+c.fade_in).toFixed(2) + '"> s</label>' +
+    '<label>Fade out <input class="st-i-fout" type="number" min="0" max="8" step="0.05" value="' + (+c.fade_out).toFixed(2) + '"> s</label></div>';
+  html += '<div class="st-muted st-small">Length ' + c.length.toFixed(2) + " s" + (isTrimmed(c) ? " (trimmed from " + c.src_len.toFixed(2) + " s)" : "") + "</div>";
   if (sfx) {
     html += '<label class="st-field">Sound <select class="st-i-sound">' +
       S.state.sounds.map((s) => '<option value="' + esc(s.id) + '"' + (s.id === c.sound ? " selected" : "") + ">" + esc(s.id) + " (" + s.weight + ")</option>").join("") +
@@ -385,8 +719,6 @@ function renderInspector() {
   } else {
     html += '<label class="st-field st-col">Prompt<textarea class="st-i-prompt" rows="3">' + esc(c.prompt) + "</textarea></label>" +
       '<div class="st-row"><button class="st-btn st-accent st-i-regen st-needs-idle">↻ New take' + (S.state.backend === "stability" ? " (Stable Audio)" : "") + "</button></div>";
-    html += '<div class="st-row st-fades"><label>Fade in <input class="st-i-fin" type="number" min="0" max="8" step="0.05" value="' + (+c.fade_in).toFixed(2) + '"> s</label>' +
-      '<label>Fade out <input class="st-i-fout" type="number" min="0" max="8" step="0.05" value="' + (+c.fade_out).toFixed(2) + '"> s</label></div>';
     const under = c.under || {};
     html += '<div class="st-sub">Original song underneath this clip</div>';
     for (const [k, v] of Object.entries(under)) {
@@ -407,12 +739,16 @@ function renderInspector() {
   q(".st-i-dup", box).onclick = () => duplicateAtPlayhead(c);
   q(".st-i-del", box).onclick = () => deleteSelected();
   q(".st-i-play", box).onclick = () => auditionClip(c);
+  q(".st-i-split", box).onclick = () => splitAtPlayhead();
+  q(".st-i-copy", box).onclick = () => copySelected();
+  q(".st-i-cut", box).onclick = () => cutSelected();
+  q(".st-i-untrim", box).onclick = () => send({ op: "trim", id: c.id, reset: true }, "Restoring…");
+  q(".st-i-fin", box).onchange = (e) => send({ op: "fade", id: c.id, fade_in: +e.target.value });
+  q(".st-i-fout", box).onchange = (e) => send({ op: "fade", id: c.id, fade_out: +e.target.value });
   if (sfx) {
     q(".st-i-sound", box).onchange = (e) => send({ op: "swap", id: c.id, sound: e.target.value });
   } else {
     q(".st-i-regen", box).onclick = () => send({ op: "regen_clip", id: c.id, prompt: q(".st-i-prompt", box).value }, "Generating a new take…");
-    q(".st-i-fin", box).onchange = (e) => send({ op: "fade", id: c.id, fade_in: +e.target.value });
-    q(".st-i-fout", box).onchange = (e) => send({ op: "fade", id: c.id, fade_out: +e.target.value });
     qa(".st-i-under", box).forEach((r) => {
       const val = r.nextElementSibling;
       r.oninput = () => (val.textContent = +r.value <= -60 ? "off" : db(+r.value));
@@ -420,16 +756,96 @@ function renderInspector() {
     });
   }
   updateBusy();
+  q(".st-i-untrim", box).disabled = S.busy > 0 || !isTrimmed(c);
 }
 
-function renderSounds() {
-  const box = q(".st-sounds");
+function renderSide() {
+  const panel = q(".st-side");
+  if (!panel) return;
+  qa(".st-tab", panel).forEach((b) => {
+    b.classList.toggle("on", b.dataset.tab === S.sideTab);
+    b.onclick = () => { S.sideTab = b.dataset.tab; renderSide(); };
+  });
+  const body = q(".st-side-body", panel);
+  const keep = body.scrollTop;
+  if (S.sideTab === "create") renderCreate(body);
+  else renderSounds(body);
+  body.scrollTop = keep;
+  updateBusy();
+}
+
+function renderCreate(box) {
+  const d = S.draft, st = S.state, lib = st.library || [];
+  const kindInfo = KINDS.find((k) => k[0] === d.kind) || KINDS[0];
+  const engine = st.backend === "stability" ? "Stable Audio 3" : "the offline demo sounds (no credits; pick Stable Audio in the Edit tab for real sounds)";
+  let html = '<div class="st-muted st-small">Describe any sound and ' + esc(engine) + " makes it. Then drag it onto the timeline: it goes straight into the mix.</div>" +
+    '<div class="st-kinds">' + KINDS.map(([k, label]) => '<button class="st-kind' + (k === d.kind ? " on" : "") + '" data-kind="' + k + '">' + label + "</button>").join("") + "</div>" +
+    '<div class="st-muted st-small">' + esc(kindInfo[2]) + "</div>" +
+    '<textarea class="st-c-prompt" rows="3" placeholder="e.g. ' + esc(IDEAS[d.kind][0]) + '">' + esc(d.prompt) + "</textarea>" +
+    '<div class="st-ideas">' + IDEAS[d.kind].map((t) => '<button class="st-idea" title="Use this idea">' + esc(t) + "</button>").join("") + "</div>" +
+    '<div class="st-row st-c-opts">' +
+    (d.kind === "hit"
+      ? '<label class="st-muted">Weight <select class="st-c-weight">' + [["heavy", "Heavy (big moves)"], ["medium", "Medium"], ["light", "Light (small moves)"]]
+        .map(([v, l]) => '<option value="' + v + '"' + (v === d.weight ? " selected" : "") + ">" + l + "</option>").join("") + "</select></label>"
+      : '<label class="st-muted">Length <input class="st-c-seconds" type="number" min="1" max="30" step="0.5" value="' + d.seconds + '"> s</label>' +
+        (d.kind === "loop" ? '<span class="st-muted st-small">at ' + Math.round(st.tempo) + " BPM, the song's tempo</span>" : "")) +
+    "</div>" +
+    '<div class="st-row"><button class="st-btn st-accent st-c-go st-needs-idle">✨ Generate</button>' +
+    '<button class="st-btn st-c-go-place st-needs-idle" title="Generate, then put it on the timeline at the playhead">Generate &amp; place at playhead</button></div>';
+  html += '<div class="st-sub">Your sounds' + (lib.length ? ' <span class="st-muted">· drag onto the timeline</span>' : "") + "</div>";
+  if (!lib.length) html += '<div class="st-muted st-small">Nothing yet. What you generate shows up here, ready to drag into the studio.</div>';
+  for (const a of lib) {
+    const color = a.kind === "hit" ? soundColor(a.label) : LAYER_COLOR.custom;
+    html += '<div class="st-asset" data-id="' + esc(a.id) + '" title="Drag onto the timeline">' +
+      '<div class="st-asset-wave" style="--clip:' + color + '">' + waveSvg(a.peaks, color, 0.9) + "</div>" +
+      '<div class="st-asset-main"><div class="st-asset-name"><span class="st-grip">⠿</span>' + esc(a.label) + "</div>" +
+      '<div class="st-muted st-small">' + esc(a.kind_name) + (a.weight ? " · " + a.weight : "") + " · " + a.seconds.toFixed(1) + " s</div></div>" +
+      '<div class="st-asset-btns"><button class="st-btn st-a-play" title="Listen">▶</button>' +
+      '<button class="st-btn st-a-add st-needs-idle" title="Put it at the playhead">+</button>' +
+      '<button class="st-btn st-a-reuse" title="Put this prompt back in the box">✎</button>' +
+      '<button class="st-btn st-danger st-a-del st-needs-idle" title="Remove from your sounds">✕</button></div></div>';
+  }
+  box.innerHTML = html;
+
+  qa(".st-kind", box).forEach((b) => (b.onclick = () => { d.kind = b.dataset.kind; if (d.kind === "loop" && d.seconds < 4) d.seconds = 8; renderSide(); }));
+  const prompt = q(".st-c-prompt", box);
+  prompt.oninput = () => (d.prompt = prompt.value);
+  prompt.onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); generate(false); } };
+  qa(".st-idea", box).forEach((b) => (b.onclick = () => { d.prompt = b.textContent; prompt.value = d.prompt; prompt.focus(); }));
+  const w = q(".st-c-weight", box);
+  if (w) w.onchange = () => (d.weight = w.value);
+  const sec = q(".st-c-seconds", box);
+  if (sec) sec.onchange = () => (d.seconds = Math.max(1, Math.min(30, +sec.value || 8)));
+  q(".st-c-go", box).onclick = () => generate(false);
+  q(".st-c-go-place", box).onclick = () => generate(true);
+  qa(".st-asset", box).forEach((n) => {
+    const a = lib.find((x) => x.id === n.dataset.id);
+    makeDraggable(n, { type: "asset", id: a.id, label: a.label, hit: a.kind === "hit", lead: a.lead, seconds: a.seconds });
+    q(".st-a-play", n).onclick = () => audition(a.url);
+    q(".st-a-add", n).onclick = () => placeItem({ type: "asset", id: a.id }, currentTime(), "custom");
+    q(".st-a-reuse", n).onclick = () => { d.prompt = a.prompt; d.kind = a.kind; if (a.weight) d.weight = a.weight; if (a.kind !== "hit") d.seconds = Math.round(a.seconds * 2) / 2; renderSide(); };
+    q(".st-a-del", n).onclick = () => send({ op: "drop_asset", asset: a.id }, "Removing…");
+  });
+}
+
+function generate(place) {
+  const d = S.draft;
+  if (!d.prompt.trim()) { setStatus("Describe the sound you want first.", "error"); q(".st-c-prompt").focus(); return; }
+  const op = { op: "create", prompt: d.prompt, kind: d.kind, weight: d.weight, seconds: d.seconds };
+  if (place) op.place_at = currentTime();
+  const who = S.state.backend === "stability" ? "Stable Audio 3" : "the offline generator";
+  send(op, "Asking " + who + " for '" + d.prompt.slice(0, 40) + (d.prompt.length > 40 ? "…" : "") + "'…").then(() => {
+    if (S.state && !S.state.error) { d.prompt = ""; renderSide(); }
+  });
+}
+
+function renderSounds(box) {
   const sounds = S.state.sounds || [];
-  let html = '<div class="st-panel-title">Sounds <span class="st-muted">· the palette Stable Audio made for this video</span></div>';
-  if (!sounds.length) html += '<div class="st-muted">No sound effects in this generation.</div>';
+  let html = '<div class="st-muted st-small">The hit sounds on the sound-effects lane. Drag one onto the timeline to add another hit.</div>';
+  if (!sounds.length) html += '<div class="st-muted">No sound effects yet. Make one in <b>✨ Create</b>.</div>';
   for (const s of sounds) {
     html += '<div class="st-sound" data-sound="' + esc(s.id) + '">' +
-      '<div class="st-sound-head"><span class="st-chip" style="background:' + soundColor(s.id) + '"></span><b>' + esc(s.id) + "</b>" +
+      '<div class="st-sound-head"><span class="st-grip" title="Drag onto the timeline">⠿</span><span class="st-chip" style="background:' + soundColor(s.id) + '"></span><b>' + esc(s.id) + "</b>" +
       '<span class="st-muted"> · ' + s.weight + " · on " + s.count + " clip" + (s.count === 1 ? "" : "s") + "</span></div>" +
       (s.used_for ? '<div class="st-muted st-small">' + esc(s.used_for) + "</div>" : "") +
       '<textarea class="st-s-prompt" rows="2">' + esc(s.prompt) + "</textarea>" +
@@ -440,11 +856,12 @@ function renderSounds() {
   box.innerHTML = html;
   qa(".st-sound", box).forEach((n) => {
     const s = sounds.find((x) => x.id === n.dataset.sound);
+    const head = q(".st-sound-head", n);
+    makeDraggable(head, { type: "sound", id: s.id, label: s.id, hit: true, lead: 0.02, seconds: 0.5 });
     q(".st-s-play", n).onclick = () => audition(s.url);
     q(".st-s-regen", n).onclick = () => send({ op: "regen_sound", sound: s.id, prompt: q(".st-s-prompt", n).value }, "Generating a new take of '" + s.id + "'…");
     q(".st-s-add", n).onclick = () => send({ op: "add_sound", sound: s.id, hit: currentTime() }, "Adding…");
   });
-  updateBusy();
 }
 
 // ------------------------------------------------------------------------------------ actions
@@ -464,10 +881,48 @@ function duplicateAtPlayhead(c) {
 }
 
 function deleteSelected() {
-  const ids = [...S.sel].filter((id) => clipById(id));
+  const ids = selectedIds();
   if (!ids.length) return;
   S.sel.clear();
   send({ op: "delete", ids }, "Deleting…");
+}
+
+function splitAtPlayhead() {
+  const ids = selectedIds();
+  send(ids.length ? { op: "split", time: currentTime(), ids } : { op: "split", time: currentTime() }, "Splitting…");
+}
+
+function copySelected() {
+  const ids = selectedIds();
+  if (ids.length) send({ op: "copy", ids }, "Copying…");
+}
+
+function cutSelected() {
+  const ids = selectedIds();
+  if (!ids.length) return;
+  S.sel.clear();
+  send({ op: "cut", ids }, "Cutting…");
+}
+
+function pasteAt(t) {
+  if (S.state.clipboard) send({ op: "paste", time: t }, "Pasting…");
+  else setStatus("Nothing to paste: copy or cut clips first.", "error");
+}
+
+function muteSelected() {
+  const ids = selectedIds();
+  if (ids.length) send({ op: "mute", ids }, "Muting…");
+}
+
+function selectAll() {
+  S.sel = new Set(S.state.clips.map((c) => c.id));
+  renderSelection();
+}
+
+function nudgeSelected(step) {
+  const ids = selectedIds();
+  if (!ids.length) return;
+  send({ op: "move", clips: ids.map((id) => ({ id, start: clipById(id).start + step })) }, "Moving…");
 }
 
 function audition(url) {
@@ -588,6 +1043,11 @@ function bindBar() {
   q(".st-follow input").onchange = (e) => (S.follow = e.target.checked);
   q(".st-undo").onclick = () => send({ op: "undo" }, "Undoing…");
   q(".st-redo").onclick = () => send({ op: "redo" }, "Redoing…");
+  q(".st-t-split").onclick = () => splitAtPlayhead();
+  q(".st-t-copy").onclick = () => copySelected();
+  q(".st-t-cut").onclick = () => cutSelected();
+  q(".st-t-paste").onclick = () => pasteAt(currentTime());
+  q(".st-t-del").onclick = () => deleteSelected();
   q(".st-video").onclick = () => play();
   q(".st-scroll").addEventListener("wheel", (e) => {
     if (e.ctrlKey || e.metaKey) { e.preventDefault(); zoom(e.deltaY < 0 ? 1.2 : 1 / 1.2); }
@@ -600,18 +1060,34 @@ function onKey(e) {
   if (/INPUT|TEXTAREA|SELECT/.test(tag) || (e.target && e.target.isContentEditable)) return;
   if (!S.root.contains(document.activeElement) && document.activeElement !== document.body) return;
   if (!S.root.offsetParent) return; // studio tab not visible
-  const k = e.key.toLowerCase();
+  const k = e.key.toLowerCase(), mod = e.ctrlKey || e.metaKey;
+  const has = selectedIds().length > 0;
   if (k === " ") { e.preventDefault(); play(); }
-  else if ((k === "delete" || k === "backspace") && S.sel.size) { e.preventDefault(); deleteSelected(); }
-  else if ((e.ctrlKey || e.metaKey) && k === "z") { e.preventDefault(); send({ op: e.shiftKey ? "redo" : "undo" }, "Undoing…"); }
-  else if ((e.ctrlKey || e.metaKey) && k === "y") { e.preventDefault(); send({ op: "redo" }, "Redoing…"); }
-  else if ((e.ctrlKey || e.metaKey) && k === "d" && S.sel.size === 1) { e.preventDefault(); duplicateAtPlayhead(clipById([...S.sel][0])); }
-  else if (k === "escape") { S.sel.clear(); renderSelection(); }
+  else if ((k === "delete" || k === "backspace") && has) { e.preventDefault(); deleteSelected(); }
+  else if (mod && k === "z") { e.preventDefault(); send({ op: e.shiftKey ? "redo" : "undo" }, "Undoing…"); }
+  else if (mod && k === "y") { e.preventDefault(); send({ op: "redo" }, "Redoing…"); }
+  else if (mod && k === "d" && S.sel.size === 1) { e.preventDefault(); duplicateAtPlayhead(clipById([...S.sel][0])); }
+  else if (mod && k === "c" && has) { e.preventDefault(); copySelected(); }
+  else if (mod && k === "x" && has) { e.preventDefault(); cutSelected(); }
+  else if (mod && k === "v") { e.preventDefault(); pasteAt(currentTime()); }
+  else if (mod && k === "a") { e.preventDefault(); selectAll(); }
+  else if (!mod && !e.altKey && k === "s") { e.preventDefault(); splitAtPlayhead(); }
+  else if (!mod && !e.altKey && k === "m" && has) { e.preventDefault(); muteSelected(); }
+  else if ((k === "arrowleft" || k === "arrowright") && has) {
+    e.preventDefault();
+    nudgeSelected((e.shiftKey ? beatLength() : 0.01) * (k === "arrowleft" ? -1 : 1));
+  }
+  else if ((k === "arrowup" || k === "arrowdown") && has) {
+    e.preventDefault();
+    send({ op: "gain", ids: selectedIds(), delta: k === "arrowup" ? 1 : -1 }, "Changing volume…");
+  }
+  else if (k === "escape") { hideMenu(); S.sel.clear(); renderSelection(); }
 }
 
 if (!element.__stKeys) {
   element.__stKeys = true;
   document.addEventListener("keydown", onKey);
+  document.addEventListener("mousedown", (e) => { if (!(e.target.closest && e.target.closest(".st-menu"))) hideMenu(); });
   window.addEventListener("resize", () => { if (S.state && S.root && S.root.offsetParent && q(".st-scroll")) renderLanes(); });
 }
 

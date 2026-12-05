@@ -13,13 +13,13 @@ import gradio as gr
 from dancetrack.config import OUTPUT_DIR, stability_api_key
 from dancetrack.media import MediaError
 from dancetrack.motion import NoDancerError
-from dancetrack.pipeline import GenerateSettings, analyze, generate, hits_table, resuggest, summary_markdown
+from dancetrack.pipeline import GenerateSettings, analyze, generate, hits_table, set_style, summary_markdown
 from dancetrack.plotting import timeline_figure
-from dancetrack.sections import format_sections, intersect_sections, parse_sections
+from dancetrack.sections import intersect_sections, parse_sections
 from dancetrack.stable_audio import StableAudioError
+from dancetrack.styles import PRESETS
 from dancetrack import studio
-from dancetrack.styles import style_choices
-from dancetrack.theme import css, theme
+from dancetrack.theme import HEADER_HTML, css, theme
 
 HAS_KEY = stability_api_key() is not None
 _UI = Path(__file__).parent / "dancetrack"
@@ -27,7 +27,7 @@ STUDIO_JS = (_UI / "studio_ui.js").read_text(encoding="utf-8")
 STUDIO_CSS = (_UI / "studio_ui.css").read_text(encoding="utf-8")
 
 
-def build_settings(analysis, style, extra, sections_text, edit_text, sfx_mode, sfx_level, section_beat, base_level,
+def build_settings(analysis, extra, edit_text, sfx_mode, sfx_level, section_beat, base_level,
                    fill_quiet, inpaint, backend, seed, separate_stems=True, stem_mode="auto",
                    vocals_db=0, drums_db=-12, bass_db=-6, other_db=-4, master_target="stage",
                    sfx_amount="balanced") -> GenerateSettings:
@@ -35,14 +35,11 @@ def build_settings(analysis, style, extra, sections_text, edit_text, sfx_mode, s
         edit_regions = parse_sections(edit_text, analysis.duration)
     except ValueError as e:
         raise gr.Error(f"Parts to edit: {e}") from None
-    try:
-        sections = parse_sections(sections_text, analysis.duration)
-    except ValueError as e:
-        raise gr.Error(f"Style sections: {e}") from None
     return GenerateSettings(
-        style_key=style,
         extra_prompt=extra or "",
-        sections=sections,
+        # Style sections are chosen behind the scenes: where the detected style is danced most
+        # clearly, inside the parts to edit. They get the generated style beats.
+        sections=suggestions_in_regions(analysis.suggestions, edit_regions),
         edit_regions=edit_regions,
         sfx_mode=sfx_mode,
         sfx_amount=sfx_amount,
@@ -60,41 +57,54 @@ def build_settings(analysis, style, extra, sections_text, edit_text, sfx_mode, s
     )
 
 
-def on_analyze(video, style, extra, sensitivity, *gen_args, progress=gr.Progress()):
-    if not video:
-        raise gr.Error("Upload a dance video first.")
+def run_analysis(video, extra, sensitivity, style_pick, progress):
     try:
-        analysis = analyze(video, style, extra or "", sensitivity, progress=lambda f, d: progress(f, desc=d))
+        analysis = analyze(video, extra or "", sensitivity, progress=lambda f, d: progress(f, desc=d))
     except (NoDancerError, MediaError) as e:
         raise gr.Error(str(e)) from None
-    settings = build_settings(analysis, style, extra, "", *gen_args)
-    settings.sections = suggestions_in_regions(analysis.suggestions, settings)
+    return set_style(analysis, style_pick) if style_pick in PRESETS else analysis
+
+
+def style_choices(analysis=None):
+    """The style dropdown's options; "Auto" names what the AI detected once a video is analysed."""
+    detected = getattr(analysis, "detected_style", None) if analysis is not None else None
+    auto = f"Auto: {detected.name} ({detected.confidence:.0%})" if detected else "Auto: detect from the dance"
+    return [(auto, "auto"), *[(st.name, key) for key, st in PRESETS.items()]]
+
+
+def on_analyze(video, extra, sensitivity, style_pick, *gen_args, progress=gr.Progress()):
+    """Analyse the dance as soon as a video is uploaded (and again when the hit sensitivity changes)."""
+    if not video:
+        return None, None, "", None, gr.update(choices=style_choices(), value="auto")
+    analysis = run_analysis(video, extra, sensitivity, style_pick, progress)
+    settings = build_settings(analysis, extra, *gen_args)
     fig = timeline_figure(analysis, settings.sections, edit_regions=settings.edit_regions)
-    return analysis, fig, summary_markdown(analysis, settings), format_sections(settings.sections), hits_table(analysis)
+    return (analysis, fig, summary_markdown(analysis, settings), hits_table(analysis),
+            gr.update(choices=style_choices(analysis), value=style_pick))
 
 
-def on_redetect(analysis, style, extra, *gen_args):
+def on_style_pick(analysis, style_pick, extra, *gen_args):
+    """The user corrected (or reset) the dance style: re-place the style sections and update the plan."""
     if analysis is None:
-        raise gr.Error("Analyze a video first.")
-    settings = build_settings(analysis, style, extra, "", *gen_args)
-    settings.sections = suggestions_in_regions(resuggest(analysis, style, extra or ""), settings)
-    fig = timeline_figure(analysis, settings.sections, edit_regions=settings.edit_regions)
-    return format_sections(settings.sections), fig, summary_markdown(analysis, settings)
+        return gr.skip(), gr.skip(), gr.skip()
+    set_style(analysis, style_pick)
+    fig, text = on_settings_change(analysis, extra, *gen_args)
+    return analysis, fig, text
 
 
-def suggestions_in_regions(suggestions, settings):
+def suggestions_in_regions(suggestions, edit_regions):
     """Auto-suggested style sections, trimmed to the parts the user wants edited."""
-    if not settings.edit_regions:
+    if not edit_regions:
         return suggestions
-    return intersect_sections(suggestions, settings.edit_regions, min_len=0.5)
+    return intersect_sections(suggestions, edit_regions, min_len=0.5)
 
 
-def on_settings_change(analysis, style, extra, sections_text, *gen_args):
-    """Refresh the timeline and the cost estimate when sections or settings are edited."""
+def on_settings_change(analysis, extra, *gen_args):
+    """Refresh the timeline and the cost estimate when the settings change."""
     if analysis is None:
         return gr.skip(), gr.skip()
     try:
-        settings = build_settings(analysis, style, extra, sections_text, *gen_args)
+        settings = build_settings(analysis, extra, *gen_args)
     except gr.Error as e:
         gr.Warning(str(e))
         return gr.skip(), gr.skip()
@@ -102,10 +112,12 @@ def on_settings_change(analysis, style, extra, sections_text, *gen_args):
     return fig, summary_markdown(analysis, settings)
 
 
-def on_generate(analysis, style, extra, sections_text, *gen_args, progress=gr.Progress()):
-    if analysis is None:
-        raise gr.Error("Analyze a video first.")
-    settings = build_settings(analysis, style, extra, sections_text, *gen_args)
+def on_generate(analysis, video, sensitivity, style_pick, extra, *gen_args, progress=gr.Progress()):
+    if not video:
+        raise gr.Error("Upload a dance video first.")
+    if analysis is None or Path(analysis.video_path) != Path(video):  # still analysing, or a new video
+        analysis = run_analysis(video, extra, sensitivity, style_pick, progress)
+    settings = build_settings(analysis, extra, *gen_args)
     try:
         result = generate(analysis, settings, progress=lambda f, d: progress(f, desc=d))
     except (StableAudioError, MediaError) as e:
@@ -115,7 +127,8 @@ def on_generate(analysis, style, extra, sections_text, *gen_args, progress=gr.Pr
     session = studio.create_session(result.studio)
     report = result.report + "\n\n> 🎛️ **Open the Studio tab** to edit every sound, beat and fill clip by clip."
     studio_value = json.dumps(studio.state(session))
-    return str(result.video_path), str(result.audio_path), generated, fig, report, studio_value, session.id
+    return (analysis, summary_markdown(analysis, settings), hits_table(analysis), str(result.video_path),
+            str(result.audio_path), generated, fig, report, studio_value, session.id)
 
 
 def studio_edit(payload: dict) -> dict:
@@ -139,49 +152,38 @@ def on_studio_export(sid, progress=gr.Progress()):
 
 
 with gr.Blocks(title="DanceTrack Editor") as demo:
-    gr.Markdown(
-        "# 💃 DanceTrack Editor\n"
-        "Upload a dance video, pick a style, and Stable Audio 3 re-scores the track to hit every move.",
-        elem_id="header",
-    )
+    gr.HTML(HEADER_HTML, elem_id="header", padding=False, container=False)
     studio_sid = gr.State(None)
     with gr.Tabs():
-        with gr.Tab("✏️ Edit", id="edit"):
+        with gr.Tab("Edit", id="edit"):
             analysis_state = gr.State(None)
 
             with gr.Row():
                 with gr.Column(scale=2):
                     video_in = gr.Video(label="1 · Dance video", sources=["upload"])
-                    style = gr.Dropdown(choices=style_choices(), value="vogue", label="2 · Style to bring in")
                     extra = gr.Textbox(
-                        label="Style prompt (optional)",
-                        placeholder="e.g. dark and cinematic, with vocal 'ha' chants",
-                        info="Added to every Stable Audio prompt. For 'Custom' this describes the whole style.",
+                        label="Music notes (optional)",
+                        placeholder="e.g. dark and cinematic, heavy 808s",
+                        info="Added to every Stable Audio prompt. The dance style itself is detected from the video.",
+                    )
+                    style_pick = gr.Dropdown(
+                        style_choices(), value="auto", label="Dance style",
+                        info="Detected by AI from the movement. Wrong style? Change it here: the music follows your choice.",
                     )
                     sensitivity = gr.Slider(0, 1, value=0.5, step=0.05, label="Hit sensitivity",
                                             info="Higher finds more, softer hits.")
-                    analyze_btn = gr.Button("Analyze dance", variant="primary", elem_classes="action-btn")
                 with gr.Column(scale=3):
                     timeline = gr.Plot(label="Timeline")
                     summary = gr.Markdown()
 
             with gr.Row():
                 edit_box = gr.Textbox(
-                    label="3 · Parts to edit",
+                    label="2 · Parts to edit",
                     placeholder="Leave empty to edit the whole video, or e.g. 0:15-0:45, 1:20-1:50",
                     info="Only these parts of the audio are changed. Everything outside them stays exactly as the original.",
                     scale=4,
                 )
                 whole_btn = gr.Button("Edit whole video", scale=1)
-
-            with gr.Row():
-                sections_box = gr.Textbox(
-                    label="4 · Style sections",
-                    placeholder="0:42-1:05, 1:30-1:45",
-                    info="Where the new style kicks in, inside the parts to edit. Auto-suggested from the movement; edit freely.",
-                    scale=4,
-                )
-                redetect_btn = gr.Button("Re-detect for this style", scale=1)
 
             with gr.Accordion("Generation settings", open=True):
                 with gr.Row():
@@ -257,11 +259,13 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                 hits_df = gr.Dataframe(headers=["Time", "Strength", "Body part", "Music", "On beat"], interactive=False)
 
 
-        with gr.Tab("🎛️ Studio", id="studio"):
+        with gr.Tab("Studio", id="studio"):
             gr.Markdown(
                 "Every generated sound, beat and fill as a clip on a timeline, over the original song split into its parts. "
-                "Move clips on the beat, re-level, mute or solo tracks, swap sounds, rewrite a prompt and get a new take "
-                "from Stable Audio: the preview mix updates after each edit. **Export** renders the mastered track and video.",
+                "Move, split, trim, copy and paste clips, drag each clip's volume line and fades, mute or solo tracks, swap sounds, "
+                "rewrite a prompt and get a new take from Stable Audio: the preview mix updates after each edit. Right-click "
+                "a clip for every option. In **✨ Create**, prompt Stable Audio 3 for any new sound and drag it straight onto the "
+                "timeline. **Export** renders the mastered track and video.",
                 elem_classes="studio-intro",
             )
             studio_view = gr.HTML(
@@ -284,31 +288,34 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
     gen_args = [edit_box, sfx_mode, sfx_level, section_beat, base_level, fill_quiet, inpaint, backend, seed,
                 separate_stems, stem_mode, vocals_db, drums_db, bass_db, other_db, master_target, sfx_amount]
 
-    analyze_btn.click(
-        on_analyze,
-        inputs=[video_in, style, extra, sensitivity, *gen_args],
-        outputs=[analysis_state, timeline, summary, sections_box, hits_df],
-    )
-    redetect_btn.click(
-        on_redetect,
-        inputs=[analysis_state, style, extra, *gen_args],
-        outputs=[sections_box, timeline, summary],
+    # The dance is analysed as soon as it's uploaded; there's no separate button for it.
+    analyze_io = dict(inputs=[video_in, extra, sensitivity, style_pick, *gen_args],
+                      outputs=[analysis_state, timeline, summary, hits_df, style_pick])
+    video_in.upload(lambda: "auto", outputs=style_pick).then(on_analyze, **analyze_io)  # a new dance: detect again
+    sensitivity.release(on_analyze, **analyze_io)  # same dance: keep the style the user picked
+    video_in.clear(lambda: (None, None, "", None, gr.update(choices=style_choices(), value="auto")),
+                   outputs=[analysis_state, timeline, summary, hits_df, style_pick])
+    style_pick.input(
+        on_style_pick,
+        inputs=[analysis_state, style_pick, extra, *gen_args],
+        outputs=[analysis_state, timeline, summary],
     )
     gr.on(
-        [sections_box.submit, sections_box.blur, edit_box.submit, edit_box.blur, sfx_mode.change, sfx_amount.change, section_beat.change, fill_quiet.change, inpaint.change],
+        [edit_box.submit, edit_box.blur, sfx_mode.change, sfx_amount.change, section_beat.change, fill_quiet.change, inpaint.change],
         on_settings_change,
-        inputs=[analysis_state, style, extra, sections_box, *gen_args],
+        inputs=[analysis_state, extra, *gen_args],
         outputs=[timeline, summary],
     )
     whole_btn.click(lambda: "", outputs=edit_box).then(
         on_settings_change,
-        inputs=[analysis_state, style, extra, sections_box, *gen_args],
+        inputs=[analysis_state, extra, *gen_args],
         outputs=[timeline, summary],
     )
     generate_btn.click(
         on_generate,
-        inputs=[analysis_state, style, extra, sections_box, *gen_args],
-        outputs=[video_out, audio_out, generated_out, timeline, report, studio_view, studio_sid],
+        inputs=[analysis_state, video_in, sensitivity, style_pick, extra, *gen_args],
+        outputs=[analysis_state, summary, hits_df, video_out, audio_out, generated_out, timeline, report, studio_view,
+                 studio_sid],
     )
     export_btn.click(
         on_studio_export,

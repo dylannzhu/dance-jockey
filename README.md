@@ -1,10 +1,11 @@
 # DanceTrack Editor
 
-Upload a dance video, choose a style, and the soundtrack gets re-scored to fit the dance using
-**Stable Audio 3**. The app finds every hit in the choreography and fills the ones the music misses
-with generated sound effects. It brings a new style (e.g. a vogue section in a hip-hop routine) in
-with a generated beat that's locked to the song's tempo, and gives a groove to stretches where the
-dancer keeps moving but the music goes quiet.
+Upload a dance video and the app **recognises the dance style** (vogue, hip-hop, krump, breaking,
+popping, house, waacking) from the dancer's movement, then re-scores the soundtrack in that style using
+**Stable Audio 3**. It finds every hit in the choreography and fills the ones the music misses with
+generated sound effects, brings in a beat in the detected style where it's danced most clearly
+(locked to the song's tempo and key), and gives a groove to stretches where the dancer keeps moving
+but the music goes quiet. A routine that changes style mid-way gets a matching beat for each part.
 
 Built for the Music Hackspace London hackathon (Dec 2026), Stability AI track.
 
@@ -27,8 +28,9 @@ synthesised drums, so you can test without spending credits.
 Command line, for testing without the UI:
 
 ```powershell
-python -m dancetrack.cli dance.mp4 --style vogue --offline
-python -m dancetrack.cli dance.mp4 --style vogue --sections "0:42-1:05" --prompt "dark, cinematic"
+python -m dancetrack.cli dance.mp4 --offline                     # style detected from the dance
+python -m dancetrack.cli dance.mp4 --sections "0:42-1:05" --prompt "dark, cinematic"
+python -m dancetrack.cli dance.mp4 --style breaking --offline    # override the detection
 ```
 
 ## How it works
@@ -58,7 +60,8 @@ dance video ─┬─► ffmpeg: extract soundtrack ─► librosa: tempo, beats
 |---|---|
 | Pose tracking, hit detection, movement features | [dancetrack/motion.py](dancetrack/motion.py) |
 | Tempo, beats, onsets, quiet stretches, beat-matching generated loops | [dancetrack/music.py](dancetrack/music.py) |
-| Dance styles: movement signatures + a note on each style's music | [dancetrack/styles.py](dancetrack/styles.py) |
+| Dance styles: movement signatures + the music each style is danced to | [dancetrack/styles.py](dancetrack/styles.py) |
+| Recognising the dance style (whole video and per section) | [dancetrack/style_detect.py](dancetrack/style_detect.py) |
 | AI listening: genre / mood / instrument tags (CLAP) | [dancetrack/listening.py](dancetrack/listening.py) |
 | Measured context: song key, parts, energy; what each move is | [dancetrack/context.py](dancetrack/context.py) |
 | Prompt writing, per video | [dancetrack/prompt_writer.py](dancetrack/prompt_writer.py) |
@@ -69,6 +72,7 @@ dance video ─┬─► ffmpeg: extract soundtrack ─► librosa: tempo, beats
 | AI source separation (Demucs htdemucs, cached stems) | [dancetrack/stems.py](dancetrack/stems.py) |
 | Auto-mixer: which parts of the song stay loud, and why | [dancetrack/automix.py](dancetrack/automix.py) |
 | One-shot trimming, per-stem levels, layering | [dancetrack/mixer.py](dancetrack/mixer.py) |
+| Blending: tone and bandwidth matching, tuning to the key | [dancetrack/blend.py](dancetrack/blend.py) |
 | Stage mastering: LUFS loudness, true-peak limiter | [dancetrack/mastering.py](dancetrack/mastering.py) |
 | Orchestration: `analyze()` and `generate()` | [dancetrack/pipeline.py](dancetrack/pipeline.py) |
 | Gradio UI | [main.py](main.py) |
@@ -156,6 +160,40 @@ You can switch to **Manual levels** for vocals, drums, bass and other.
 The mixer only ever adds the *difference* a level change makes, so audio outside the sections, and
 everything outside **Parts to edit**, stays bit-for-bit identical to the original.
 
+### Making generated audio sound like part of the song
+
+Stable Audio renders bright, full-band, studio-clean audio, and each generation sounds like its own
+record. Laid straight onto a phone-recorded song, it stands out. Each generated part is fitted to
+the song, and every part is fitted to the same target, so they also match each other:
+
+- **Same sound.** Beats and fills are EQ'd towards the long-term spectrum of the song's instrumental
+  (third-octave bands, linear-phase so nothing smears), and cut off where the song's own audio stops
+  (often ~16 kHz after AAC encoding). Sound effects keep their character but lose any extra
+  brightness, and a clearly pitched one is tuned to the song's key.
+- **Same timing.** Bar lines are found from the song (where the bass lands, where the chords
+  change). A beat fades in over a fraction of a beat and arrives on the one. It hands back over the
+  last half beat before a bar line.
+- **Same level.** Inside a section, the beat plus what's left of the song under it plays as loud as
+  the song did there. The beat fades in as the song's drums fade out, along matched (equal-power)
+  curves, so there is no dip mid-change. Where the song drops away (a break, a stop before a drop),
+  the beat drops with it instead of playing straight through.
+- **Same punch.** The beat's kicks land on the song's kicks, so their peaks add up, and the final
+  limiter would pull the whole section down 1–2 dB, vocal included. Instead, the beat alone is
+  limited (at most 3 dB) wherever the section would peak above the song's own peaks there.
+- **Same production.** The prompt writer asks for one kit and sound palette across every section
+  beat. Only the feel changes from section to section. The fill groove is a stripped-back
+  version of the same palette.
+
+Checked on real cached Stable Audio generations over two clips:
+- the steps in loudness where a beat comes in or hands back went from as much as −2.1 / +1.3 dB to
+  within about ±1 dB (worst −1.2 dB),
+- every beat starts exactly on a bar line,
+- no clicks at the edges,
+- beats sound like the song to within 2–4 dB across the spectrum (they were up to 13 dB too bright),
+  and like each other to within 2–4.5 dB.
+
+The report's *Blending* line says what was done for each video.
+
 ### Stage-ready output
 
 - Stable Audio is asked for lossless WAV, and the prompt writers ask for production quality
@@ -180,11 +218,41 @@ joint glitches are filtered out, and hits that rely on frames where no pose was 
 
 ### Style detection
 
-Each style has a *movement signature* in [styles.py](dancetrack/styles.py). For example, vogue
-favours arm-dominant movement, hands framing the face, frequent sharp hits and low dips; breaking
-favours a tilted torso and low hips. The app scores 2-second windows of the dance against the
-signature and suggests the windows that stand out. This is a heuristic that ranks parts of *this*
-dance against each other, so the suggested sections are editable.
+**Which style is it?** [style_detect.py](dancetrack/style_detect.py) gives each style a *movement
+profile*: the typical value and spread of features measured from the pose track (how arm- or
+leg-led the dance is, how often the hands frame the face, torso tilt, how low the hips go, energy,
+how many hits and how hard, and how fast the forearms rotate). The dance is scored against every profile, and the closest wins; the
+song's AI-listening genre (e.g. breakbeat, electro, house, disco) can tip a close call but never outweighs
+the movement. The summary shows the style, how sure it is, the features that decided it and the
+runner-up. It's hand-calibrated rather than trained on labelled dance data, so treat close calls
+(a low percentage) with care.
+
+**Trained second opinion.** [style_model.py](dancetrack/style_model.py) is a classifier trained
+on [AIST++](https://google.github.io/aistplusplus_dataset/): 985 dances by 21 professional dancers
+in breaking, popping, hip-hop, house, waacking and krump, as 3D keypoints. Each dance is filmed by a
+virtual camera from three angles and run through the app's own motion analysis, so the model learns
+from the same 50 features an upload gives. It's **79% right on 12-second stretches by dancers it
+never saw** (krump and waacking 92%, breaking 83%; house is its weak spot, often taken for hip-hop).
+The summary shows whether it agrees with the profiles. It doesn't decide, for two measured reasons:
+AIST++ has no vogue (and the vogue profile, used as a stand-in, also matched about 40% of the
+pro krump, waacking and hip-hop dances), and studio motion capture doesn't fully carry over to phone
+video (it calls a real waacking clip krump). Training it on phone clips, vogue included, is the next
+step. Retrain with `python scripts/train_style_model.py` after downloading
+[keypoints3d.zip](https://github.com/google/aistplusplus_dataset/releases/download/v1.0/keypoints3d.zip)
+(834 MB) into `cache/aist/`. AIST++ is for research use; check its terms before any commercial use.
+
+**Waacking** is told apart from vogue (both are arm-led and frame the face) by its whips: the
+forearms spin round fast, about 7 radians per second on average over a waacking clip against 4-5
+for vogue. Its profile is calibrated on one clip, [Waacking.ogv](https://commons.wikimedia.org/wiki/File:Waacking.ogv)
+(JA'KNOWS, CC BY 3.0), so more waacking footage would make it more reliable. Its beat is 1970s disco
+and funk: four-on-the-floor, slap bass, string and brass stabs, claps.
+
+**Where is it danced?** Each style also has a *movement signature* in [styles.py](dancetrack/styles.py).
+The app scores 2-second windows of the dance against the detected style's signature, and the
+windows that stand out become style sections, chosen behind the scenes inside the **Parts to edit**
+(the summary lists them as *Style beats*). Each section's style is then detected on
+its own, so its beat follows what's danced there: the style's beat leads, with the song's genre and
+instruments blended in.
 
 ## Demo tips
 

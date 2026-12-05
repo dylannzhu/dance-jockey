@@ -229,7 +229,8 @@ def section_dance_context(m: MotionAnalysis, sec: Section, tempo: float) -> dict
 
 
 def build_context(analysis, plan, style, extra: str, base: np.ndarray, sr: int,
-                  stems: dict[str, np.ndarray] | None, tags: SongTags | None, key: str | None) -> dict:
+                  stems: dict[str, np.ndarray] | None, tags: SongTags | None, key: str | None,
+                  section_styles: list | None = None) -> dict:
     """Everything the prompt writer needs, as JSON-able data."""
     m = analysis.motion
     song = song_context(base, sr, analysis.tempo, tags, stems, analysis.music.silent, key)
@@ -242,7 +243,10 @@ def build_context(analysis, plan, style, extra: str, base: np.ndarray, sr: int,
         "sections": [
             {"index": i, "time": f"{fmt_time(s.start)}-{fmt_time(s.end)}", "seconds": round(s.length, 1),
              "song_here": section_song_context(base, sr, s, song_lufs, stems, analysis.tempo) if not analysis.music.silent else {},
-             "dancer_here": section_dance_context(m, s, analysis.tempo)}
+             "dancer_here": section_dance_context(m, s, analysis.tempo),
+             **({"dance_style_here": {"key": section_styles[i].key, "name": section_styles[i].name,
+                                      "confidence": round(section_styles[i].confidence, 2)}}
+                if section_styles and i < len(section_styles) else {})}
             for i, s in enumerate(plan.sections)
         ],
         "fills": [{"time": f"{fmt_time(q.start)}-{fmt_time(q.end)}", "dancer_here": section_dance_context(m, q, analysis.tempo)}

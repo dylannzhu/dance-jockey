@@ -1,6 +1,6 @@
 """End to end: analyse a dance video, then generate and mix its re-scored soundtrack.
 
-    analysis = analyze("dance.mp4", style_key="vogue")
+    analysis = analyze("dance.mp4")  # the dance style is detected from the movement
     result = generate(analysis, GenerateSettings(sections=analysis.suggestions))
 """
 
@@ -14,16 +14,22 @@ from typing import Callable
 
 import librosa
 import numpy as np
+from scipy.ndimage import uniform_filter1d
 
 from .accents import AMOUNTS, Accent, select_accents
 from .automix import SectionMix, decide_section, mix_table
 from .backends import Backend, BackendUnsupported, LedgerEntry, make_backend
+from .blend import (
+    ToneRef, fit_one_shot, match_punch, match_tone, pitch_of, repitch, semitones_to_key, song_tone,
+    tone_reference,
+)
 from .config import OUTPUT_DIR, SAMPLE_RATE
 from .context import build_context, describe_hit, detect_key
 from .listening import SongTags, tag_song
 from .media import VideoInfo, extract_audio, load_audio, mux_video, probe_video, write_wav
 from .mixer import (
-    Layer, SfxEvent, attack_time, db_to_gain, one_shot_problem, prepare_one_shot, render_mix, restrict_to_regions,
+    Layer, SfxEvent, _fade_shape, attack_time, db_to_gain, one_shot_problem, prepare_one_shot, render_mix,
+    restrict_to_regions,
 )
 from .mastering import (
     LOUDNESS_TARGETS, MasterInfo, hit_loudness, limit_true_peak, limiter_gain, loudness_lufs, master, match_loudness, polish_generated,
@@ -31,14 +37,17 @@ from .mastering import (
 )
 from .motion import Hit, MotionAnalysis, compute_motion, extract_landmarks
 from .music import (
-    MusicAnalysis, align_to_song, analyze_music, beat_grid, choose_tempo, fit_loop_to_tempo, local_beat_line, match_hits,
-    quiet_regions,
+    BEATS_PER_BAR, MusicAnalysis, analyze_music, bar_lines, bar_phase, bar_phase_from_hits, beat_grid, choose_tempo,
+    fit_loop_to_tempo, local_beat_line, match_hits, nudge_to_song, quiet_regions,
 )
-from .sections import Section, fmt_time, format_sections, intersect_sections, subtract_sections, suggest_sections
+from .sections import (
+    Section, fmt_time, format_sections, intersect_sections, snap_to_bars, subtract_sections, suggest_sections,
+)
 from .prompt_writer import MAX_SOUNDS, PromptPlan, write_prompts
 from .stems import STEMS, separate
 from .stable_audio import MAX_SECONDS, MIN_INPUT_SECONDS, StableAudioError
-from .styles import ROLES, SOUND_WEIGHTS, get_style
+from .style_detect import StyleGuess, detect_section_styles, detect_style
+from .styles import PRESETS, ROLES, SOUND_WEIGHTS, get_style
 
 Progress = Callable[[float, str], None]
 MAX_FILLS = 4
@@ -67,10 +76,25 @@ class Analysis:
     tags: SongTags | None = None  # genre / mood / instruments, from AI listening
     key: str | None = None  # e.g. "A minor"; None when there's no clear key
     listening_error: str | None = None
+    style: StyleGuess | None = None  # the style the music is made for: detected, or chosen by the user
+    detected_style: StyleGuess | None = None  # what the AI detected, kept when the user overrides it
+    bar_phase: int | None = None  # which beat of the grid starts each bar (see music.bar_phase)
 
     @property
     def duration(self) -> float:
         return self.info.duration
+
+    @property
+    def bars(self) -> np.ndarray:
+        """Bar lines (the one of each bar): generated parts start and stop on these."""
+        if self.bar_phase is None:  # analyses made before bar lines were tracked
+            self.bar_phase = (bar_phase_from_hits(self.grid, self.motion.hits) if self.music.silent
+                              else bar_phase(load_audio(self.audio_path), SAMPLE_RATE, self.grid))
+        return bar_lines(self.grid, self.bar_phase)
+
+    @property
+    def style_key(self) -> str:
+        return self.style.key if self.style is not None else "hiphop"
 
     @property
     def hits(self) -> list[Hit]:
@@ -79,11 +103,12 @@ class Analysis:
 
 def analyze(
     video_path: str | Path,
-    style_key: str = "vogue",
     extra_prompt: str = "",
     sensitivity: float = 0.5,
     progress: Progress | None = None,
+    style_key: str | None = None,
 ) -> Analysis:
+    """Analyse the video. The dance style is detected unless `style_key` names one."""
     progress = progress or _noop
     video_path = Path(video_path)
     progress(0.0, "Reading video")
@@ -109,6 +134,12 @@ def analyze(
     motion = compute_motion(coords, vis, fps, sensitivity)
     match_hits(motion.hits, music)
     tempo, tempo_source = choose_tempo(music, motion)
+    grid = beat_grid(music, tempo, info.duration, motion.hits)
+    bars_at = (bar_phase_from_hits(grid, motion.hits) if music.silent
+               else bar_phase(load_audio(audio_path), SAMPLE_RATE, grid))
+    progress(0.98, "Recognising the dance style")
+    detected = detect_style(motion, tags)
+    style = chosen_style(style_key, detected) if style_key in PRESETS else detected
     analysis = Analysis(
         video_path=video_path,
         info=info,
@@ -118,19 +149,38 @@ def analyze(
         music=music,
         tempo=tempo,
         tempo_source=tempo_source,
-        grid=beat_grid(music, tempo, info.duration, motion.hits),
+        grid=grid,
         quiet=quiet_regions(music, motion),
-        suggestions=suggest_sections(motion, get_style(style_key, extra_prompt)),
+        suggestions=suggest_sections(motion, PRESETS[style.key]),
         tags=tags,
         key=key,
         listening_error=listening_error,
+        style=style,
+        detected_style=detected,
+        bar_phase=bars_at,
     )
     progress(1.0, "Analysis done")
     return analysis
 
 
-def resuggest(analysis: Analysis, style_key: str, extra_prompt: str = "") -> list[Section]:
-    analysis.suggestions = suggest_sections(analysis.motion, get_style(style_key, extra_prompt))
+def chosen_style(key: str, detected: StyleGuess | None) -> StyleGuess:
+    """A style picked by the user; it overrides the detection for the whole video."""
+    return StyleGuess(key, PRESETS[key].name, 1.0, [(key, 1.0)], ["chosen by you"], chosen=True,
+                      model=detected.model if detected else [])
+
+
+def set_style(analysis: Analysis, key: str) -> Analysis:
+    """Use the detected style ("auto") or the user's choice, and re-place the style sections for it."""
+    detected = getattr(analysis, "detected_style", None) or analysis.style
+    analysis.detected_style = detected
+    analysis.style = chosen_style(key, detected) if key in PRESETS else detected
+    resuggest(analysis)
+    return analysis
+
+
+def resuggest(analysis: Analysis) -> list[Section]:
+    """Suggest style sections again: where the dance shows its detected style most strongly."""
+    analysis.suggestions = suggest_sections(analysis.motion, PRESETS[analysis.style_key])
     return analysis.suggestions
 
 
@@ -143,8 +193,8 @@ def _slug(text: str) -> str:
 
 @dataclass
 class GenerateSettings:
-    style_key: str = "vogue"
-    extra_prompt: str = ""
+    style_key: str = ""  # empty: the style detected in the video
+    extra_prompt: str = ""  # the user's music notes, added to the prompts
     sections: list[Section] = field(default_factory=list)
     edit_regions: list[Section] = field(default_factory=list)  # only these parts change; empty = whole video
     sfx_mode: str = "gaps"  # gaps | all | sections | off
@@ -177,6 +227,8 @@ class Plan:
 def plan_generation(analysis: Analysis, settings: GenerateSettings) -> Plan:
     regions = edit_regions(analysis, settings)
     sections = intersect_sections(settings.sections, regions, min_len=0.5)
+    # Generated beats come in on the one and stop at the end of a bar, like a real arrangement.
+    sections = snap_to_bars(sections, analysis.bars, regions)
     for h in analysis.hits:
         h.in_section = any(sec.contains(h.time) for sec in sections)
     editable = [h for h in analysis.hits if any(r.contains(h.time) for r in regions)]
@@ -196,7 +248,8 @@ def plan_generation(analysis: Analysis, settings: GenerateSettings) -> Plan:
     sound_estimate = min(MAX_SOUNDS, len(kinds))
     fills: list[Section] = []
     if settings.fill_quiet:
-        fills = intersect_sections(subtract_sections(analysis.quiet, sections), regions, min_len=1.5)
+        fills = intersect_sections(analysis.quiet, regions, min_len=1.5)
+        fills = subtract_sections(snap_to_bars(fills, analysis.bars, regions), sections, min_len=1.5)
         fills = sorted(sorted(fills, key=lambda q: q.length, reverse=True)[:MAX_FILLS], key=lambda q: q.start)
     section_calls = len(sections) if (settings.section_beat or settings.inpaint) else 0
     return Plan(accents, len(hits), sound_estimate, sections, fills, regions, sound_estimate + section_calls + len(fills))
@@ -243,14 +296,16 @@ class StudioSeed:
     regions: list[Section]
     whole: bool
     video_path: Path
+    tone: ToneRef | None = None  # what every generated part is shaped towards (see blend.py)
 
 
 def make_sound(
     backend: Backend, sound_id: str, prompt: str, weight: str, seed: int, ref_lufs: float,
-    sr: int = SAMPLE_RATE, say: Callable[[str], None] = _noop,
+    sr: int = SAMPLE_RATE, say: Callable[[str], None] = _noop, tone: ToneRef | None = None, key: str | None = None,
 ) -> list[np.ndarray]:
     """Generate one palette sound: checked (and re-rolled once if it would sound bad), trimmed to a
-    one-shot, set to its loudness relative to the song, in three pitch variants."""
+    one-shot, its top end brought into line with the song (`tone`), tuned to the song's `key` if it
+    has a clear pitch, set to its loudness relative to the song, in three slight variants."""
     cfg = SOUND_WEIGHTS[weight]
     role = cfg["role"]
     raw = backend.sfx(prompt, cfg["duration"], seed, role)
@@ -262,11 +317,17 @@ def make_sound(
             say(f"The first '{sound_id}' sound was {problem}, so it was generated again; the new one passed the check.")
         else:
             say(f"The '{sound_id}' sound was {problem} on two tries; it's cut short to keep it tidy. Try another seed.")
-    shot = prepare_one_shot(_highpass(raw, sr), sr, cfg["max_len"])
+    shot = prepare_one_shot(fit_one_shot(_highpass(raw, sr), tone, sr), sr, cfg["max_len"])
+    f0 = pitch_of(shot, sr)
+    if f0 is not None and key:
+        shift = semitones_to_key(f0, key)
+        if abs(shift) >= 0.15:  # more than ~15 cents out: audible against the song
+            shot = repitch(shot, shift, sr)
+            say(f"The '{sound_id}' sound was tuned {shift:+.1f} semitones to sit in {key}.")
     loud = hit_loudness(shot, sr)
     if loud is not None:  # every sound lands at a set loudness relative to the song
         shot = shot * db_to_gain(ref_lufs + cfg["offset_db"] - loud)
-    return _variants(shot.astype(np.float32), sr)
+    return _variants(shot.astype(np.float32), sr, pitched=f0 is not None)
 
 
 def mixdown(
@@ -317,8 +378,13 @@ def generate(
         notes.append(msg)
         (log or _noop)(msg)
 
-    style = get_style(settings.style_key, settings.extra_prompt)
+    style = get_style(settings.style_key or analysis.style_key, settings.extra_prompt)
     plan = plan_generation(analysis, settings)
+    # The style of each section, so a routine that changes style mid-way gets music to match each part.
+    section_styles = detect_section_styles(analysis.motion, [(s.start, s.end) for s in plan.sections],
+                                           getattr(analysis, "tags", None))
+    if analysis.style is not None and analysis.style.chosen:  # the user's choice holds in every section
+        section_styles = [analysis.style] * len(section_styles)
     backend = make_backend(settings.backend)
     sr = SAMPLE_RATE
     base = load_audio(analysis.audio_path)
@@ -339,11 +405,16 @@ def generate(
         except Exception as e:  # noqa: BLE001 - separation is an enhancement; never fail the edit over it
             say(f"Stem separation unavailable ({type(e).__name__}: {e}); the song is turned down as a whole instead.")
 
+    # Every generated part is shaped towards one sound: the song's instrumental (or the whole song),
+    # so the new parts blend with the song and with each other. With no music, the first generated
+    # beat sets the sound the others follow.
+    tone = None if analysis.music.silent else song_tone(base, stems, sr)
+
     # 1. Prompts written for this video: the song and the dancer's moves, measured, go to Claude
     #    (or the built-in writer), which writes every Stable Audio prompt below.
     progress(gen_start, "Writing prompts for this video")
     context = build_context(analysis, plan, style, settings.extra_prompt, base, sr, stems,
-                            getattr(analysis, "tags", None), getattr(analysis, "key", None))
+                            getattr(analysis, "tags", None), getattr(analysis, "key", None), section_styles)
     prompts = write_prompts(context, style, analysis.tempo, settings.seed,
                             prefer_claude=settings.prompt_writer != "builtin", log=log)
     used_ids = {prompts.accent_sound.get(i) for i in range(len(plan.accents))}
@@ -362,7 +433,8 @@ def generate(
     palette: dict[str, list[np.ndarray]] = {}
     for spec in sounds:
         step(f"Generating sound: {spec.id}")
-        palette[spec.id] = make_sound(backend, spec.id, spec.prompt, spec.weight, settings.seed, ref_lufs, sr, say)
+        palette[spec.id] = make_sound(backend, spec.id, spec.prompt, spec.weight, settings.seed, ref_lufs, sr, say,
+                                      tone=tone, key=getattr(analysis, "key", None))
 
     rng = np.random.default_rng(settings.seed)
     used = {sid: 0 for sid in palette}
@@ -414,15 +486,18 @@ def generate(
                 inpaint_ok = False
                 say(f"Inpainting skipped ({e}). Layering generated beats instead.")
         if settings.section_beat or settings.inpaint:
-            step(f"Generating {style.name} beat for {span}")
+            sec_style = section_styles[idx].name if idx < len(section_styles) else style.name
+            step(f"Generating {sec_style} beat for {span}")
             section_lufs = loudness_lufs(base[int(sec.start * sr) : int(sec.end * sr)], sr)
             if section_lufs is None or section_lufs < -45 or analysis.music.silent:
                 section_lufs = ref_lufs
             layer = _beat_layer(
                 backend, beat_prompt, analysis, sec, settings.seed, sr,
-                level_lufs=section_lufs, duck_db=-settings.base_level_in_section_db, label=f"{style.name} beat", say=say,
-                song=base,
+                level_lufs=section_lufs, duck_db=-settings.base_level_in_section_db, label=f"{sec_style} beat", say=say,
+                song=base, tone=tone,
             )
+            if tone is None:
+                tone = tone_reference(layer.audio, sr, "the first generated beat")
             carve = False
             if stems is not None:
                 decision = decide_section(stems, layer.audio, layer.start, sec.end, sr, layer.label, manual)
@@ -430,8 +505,12 @@ def generate(
                 carve = decision.carve_vocals and layer.stem_db["vocals"] > -6
                 mixes.append(decision)
             layer.audio = polish_generated(layer.audio, sr, carve_vocals=carve)
+            if not analysis.music.silent:  # as loud as the song was here, and no peakier: no jump, no dip
+                _follow_song(layer, base if stems is None else stems["drums"] + stems["bass"] + stems["other"], sr,
+                             60.0 / analysis.tempo)
+                _fit_section(layer, base, stems, sr)
             layer.prompt, layer.span, layer.level_lufs = beat_prompt, (sec.start, sec.end), section_lufs
-            layer.meta = {"kind": "beat", "carve": carve}
+            layer.meta = {**layer.meta, "kind": "beat", "carve": carve, "fit_db": layer.gain_db}
             layers.append(layer)
 
     # 4. Quiet stretches where the dancer keeps moving: a neutral groove at the same tempo, so the
@@ -441,12 +520,14 @@ def generate(
         layers.append(
             _beat_layer(
                 backend, prompts.fill_prompt, analysis, q, settings.seed, sr,
-                level_lufs=ref_lufs - 2, duck_db=0, label="fill", say=say,
+                level_lufs=ref_lufs - 2, duck_db=0, label="fill", say=say, tone=tone,
             )
         )
+        if tone is None:
+            tone = tone_reference(layers[-1].audio, sr, "the first generated beat")
         layers[-1].audio = polish_generated(layers[-1].audio, sr)
         layers[-1].prompt, layers[-1].span, layers[-1].level_lufs = prompts.fill_prompt, (q.start, q.end), ref_lufs - 2
-        layers[-1].meta = {"kind": "fill", "carve": False}
+        layers[-1].meta = {**layers[-1].meta, "kind": "fill", "carve": False}
 
     progress(0.92, "Mixing and mastering")
     whole = whole_video(analysis, plan.regions)
@@ -458,10 +539,16 @@ def generate(
     progress(0.96, "Writing video")
     video_out = mux_video(analysis.video_path, audio_out, analysis.work_dir / f"edited_{tag}.mp4", analysis.info)
     progress(1.0, "Done")
-    report = _report(backend, plan, events, layers, notes, mixes, info, settings, stems is not None, base, whole, prompts)
+    blend = ("" if tone is None else
+             f"beats, fills and sound effects shaped towards the sound of {tone.source}"
+             + (f" (it stops at {tone.bandwidth / 1000:.1f} kHz, so they do too)" if tone.bandwidth < 18000 else "")
+             + "; beats come in on the one and hand back at the end of a bar, with level matched to the song"
+             + _fit_note(layers))
+    report = _report(backend, plan, events, layers, notes, mixes, info, settings, stems is not None, base, whole, prompts,
+                     blend)
     sound_info = {sp.id: {"prompt": sp.prompt, "weight": sp.weight, "used_for": sp.used_for} for sp in sounds}
     seed_ = StudioSeed(analysis, settings, base, stems, events, layers, palette, sound_info, ref_lufs,
-                       list(plan.regions), whole, video_out)
+                       list(plan.regions), whole, video_out, tone)
     return GenerateResult(video_out, audio_out, report, events, layers, backend.ledger, generated_out, mixes, info, seed_)
 
 
@@ -491,10 +578,17 @@ def _beat_layer(
     label: str,
     say: Callable[[str], None] = _noop,
     song: np.ndarray | None = None,
+    tone: ToneRef | None = None,
 ) -> Layer:
-    """Generate a beat at the song's tempo, stretch it to match, and lock it onto the beat grid."""
-    # The song's exact local tempo and beat phase around this span (from the tracked beats).
-    period, grid_phase = local_beat_line(analysis.grid, span.start, span.end, analysis.tempo)
+    """Generate a beat at the song's tempo, stretch it to match and lock it onto the song's bars.
+
+    `span` starts and ends on bar lines (see plan_generation). The generated groove's own "one"
+    lands on the song's: it comes in on the bar line (fading in over a fraction of a beat just
+    before it, so its first hit is at full level) and hands back to the song at the end of a bar,
+    fading out over the last half beat. With `tone`, it's shaped towards the song's sound first.
+    """
+    # The song's exact local tempo around this span (from the tracked beats).
+    period, _ = local_beat_line(analysis.grid, span.start, span.end, analysis.tempo)
     bpm = 60.0 / period
     gen_len = min(MAX_SECONDS, span.length + 4.0)
     raw = backend.loop(prompt, gen_len, bpm, seed)
@@ -507,18 +601,131 @@ def _beat_layer(
         )
     loop = fit.audio
 
-    # Line the loop up with the song's own rhythm in this span when there's music to follow;
-    # otherwise put its beats on the beat grid (loop beats fall at place + fit.phase + k*period).
-    offset = None
+    # Stable Audio starts a generation on a bar line, so the loop's bars start at its first beat
+    # (tested: the low end, the best bar cue, agrees on 17 of 26 generations, chance is 6 or 7).
+    # The first bar is often a soft intro, so it's skipped when the loop is long enough.
+    loop_period = period if fit.matched else 60.0 / (fit.measured_bpm or bpm)
+    first = fit.phase if fit.phase < 0.5 * loop_period else fit.phase - loop_period
+    first = max(0.0, first)
+    preroll = min(PREROLL_BEATS * period, MAX_PREROLL)
+    total = len(loop) / sr
+    bar_starts = first + BEATS_PER_BAR * loop_period * np.arange(8)
+    usable = [t for t in bar_starts if t >= preroll and t + span.length <= total]
+    downbeat = usable[1] if len(usable) > 1 else usable[0] if usable else max(preroll, first)
+    # Fine timing against the song's own rhythm (tens of ms), so kicks and snares land together.
     if song is not None:
-        offset = align_to_song(loop, song[int(span.start * sr) : int(span.end * sr)], sr, period)
-    if offset is None:
-        offset = (span.start - (grid_phase - fit.phase)) % period
-    loop = loop[int(round(offset * sr)) :]
-    place = span.start
-    loop = loop[: max(0, int((span.end - place + 0.6) * sr))]
-    loop = match_loudness(loop, level_lufs, sr)
-    return Layer(start=place, audio=loop, fade_in=0.25, fade_out=0.6, duck_db=duck_db, label=label)
+        nudge = nudge_to_song(loop, downbeat, song[int(span.start * sr) : int(span.end * sr)], sr, 0.25 * period)
+        if nudge is not None and downbeat + nudge >= preroll:
+            downbeat += nudge
+    a = int(round((downbeat - preroll) * sr))
+    audio = loop[a : a + int(round((span.length + preroll) * sr))]
+    if tone is not None:  # shaped on the part that's used, not the intro that was skipped
+        audio, _ = match_tone(audio, tone, sr)
+        audio, _ = match_punch(audio, tone, sr)
+    audio = match_loudness(audio, level_lufs, sr)
+    return Layer(start=span.start - preroll, audio=audio, fade_in=preroll, fade_out=min(0.5 * period, 0.3),
+                 duck_db=duck_db, label=label, meta={"preroll": preroll})
+
+
+PREROLL_BEATS = 0.25  # a beat fades in over this much of a beat before its bar line...
+MAX_PREROLL = 0.12  # ...but no more than this, so it lands on the one rather than swelling in
+
+
+MAX_BEAT_LIMIT_DB = 3.0  # at most this much peak limiting on a section's beat
+
+
+def _fit_note(layers: list[Layer]) -> str:
+    """The report's word on how the section beats were fitted (see _follow_song, _fit_section)."""
+    beats = [l for l in layers if l.meta.get("kind") == "beat"]
+    follow = max((l.meta.get("follow_db", 0.0) for l in beats), default=0.0)
+    limit = max((l.meta.get("limit_db", 0.0) for l in beats), default=0.0)
+    parts = []
+    if follow >= 1.0:
+        parts.append(f"they drop away where the song does (up to {follow:.0f} dB)")
+    if limit >= 0.5:
+        parts.append(f"their peaks are kept to the song's (up to {limit:.1f} dB of limiting), so the master doesn't squash those sections")
+    return "; " + " and ".join(parts) if parts else ""
+
+
+def _follow_song(layer: Layer, music: np.ndarray, sr: int, period: float, depth_db: float = 12.0) -> float:
+    """Let a section's beat fall away where the song does (a break, a stop before a drop), instead
+    of playing straight through it.
+
+    `music` is the original's instrumental (or the whole song). Its level is taken a beat at a
+    time, so the rhythm itself doesn't count, only the phrasing. Dips of more than 2 dB below its
+    usual level (its 75th percentile in the section) are followed dB for dB, at most `depth_db`,
+    eased in and out over a quarter beat. Returns the deepest dip put on the beat (dB).
+    """
+    s0, n = int(round(layer.start * sr)), len(layer.audio)
+    lo, hi = max(s0, 0), min(s0 + n, len(music))
+    if hi - lo < sr:
+        return 0.0
+    power = uniform_filter1d(np.mean(np.square(music[lo:hi]), axis=1), size=max(1, int(period * sr)), mode="nearest")
+    db = 10 * np.log10(power + 1e-10)
+    dip = np.clip(db - np.percentile(db, 75) + 2.0, -depth_db, 0.0)
+    dip = uniform_filter1d(dip, size=max(1, int(0.25 * period * sr)), mode="nearest")
+    gain = np.ones(n, np.float32)
+    gain[lo - s0 : hi - s0] = 10 ** (dip / 20)
+    layer.audio = (layer.audio * gain[:, None]).astype(np.float32)
+    layer.meta = {**layer.meta, "follow_db": round(float(-dip.min()), 1)}
+    return layer.meta["follow_db"]
+
+
+def _fit_section(layer: Layer, base: np.ndarray, stems: dict[str, np.ndarray] | None, sr: int,
+                 lift_db: float = 1.0) -> float:
+    """Level a section's beat against the song, and keep the section no peakier than the song was there.
+
+    - Level: the section (beat plus what's left of the song under it) plays as loud as the song
+      did there, plus `lift_db`, which is about what the master's limiter takes back. So nothing
+      jumps up or dips where the beat comes in. Sets `layer.gain_db`.
+    - Peaks: the beat's kicks are lined up with the song's, so their peaks add up. Left alone, the
+      final limiter squashes the whole section, vocal included, and it dipped 1-2 dB where the
+      beat came in (measured). So wherever the section would peak above the song's highest peak
+      there, the beat alone is limited (by at most MAX_BEAT_LIMIT_DB; the song is left alone).
+
+    Returns the most limiting put on the beat (dB).
+    """
+    s0, n = int(round(layer.start * sr)), len(layer.audio)
+    lo, hi = max(s0, 0), min(s0 + n, len(base))
+    if hi - lo < sr:
+        return 0.0
+    core = slice(max(lo, s0 + int(layer.fade_in * sr)) - lo, min(hi, s0 + n - int(layer.fade_out * sr)) - lo)
+    original = base[lo:hi]
+    target = loudness_lufs(original[core], sr)
+    if target is None or target < -45:
+        return 0.0
+    ceiling_db = 20 * np.log10(float(np.abs(original).max()))
+    if stems is not None and layer.stem_db is not None:
+        rest = sum(stems[k][lo:hi] * (0.0 if db <= -90 else db_to_gain(db)) for k, db in layer.stem_db.items())
+    else:
+        rest = original * (0.0 if layer.replace else db_to_gain(-abs(layer.duck_db)))
+    shape = _fade_shape(n, int(layer.fade_in * sr), int(layer.fade_out * sr))[lo - s0 : hi - s0, None]
+    layer.audio = layer.audio.copy()
+    beat_gain = np.ones(hi - lo, np.float32)  # the limiting put on the beat so far
+    for _ in range(6):
+        beat = layer.audio[lo - s0 : hi - s0] * shape
+        gain = layer.gain_db
+        for _ in range(4):  # loudness isn't linear in the beat's gain: converge on the target
+            now = loudness_lufs((rest + beat * db_to_gain(gain))[core], sr)
+            if now is None:
+                break
+            change = target + lift_db - now
+            gain = float(np.clip(gain + change, -9.0, 6.0))
+            if abs(change) < 0.1:
+                break
+        layer.gain_db = gain
+        mix = rest + beat * db_to_gain(gain)
+        floor = db_to_gain(-MAX_BEAT_LIMIT_DB)
+        if 20 * np.log10(float(np.abs(mix).max()) + 1e-12) <= ceiling_db + 0.3 or beat_gain.min() <= floor * 1.01:
+            break
+        # The limiter's curve for the whole section, put on the beat alone: that takes the beat's
+        # share of each over-peak down, so repeat (re-levelling each time) until it's under.
+        curve = limiter_gain(mix, sr, ceiling_db=ceiling_db + 0.3)  # (limiter_gain keeps a 0.3 dB margin)
+        curve = np.maximum(curve, floor / np.maximum(beat_gain, 1e-6))
+        layer.audio[lo - s0 : hi - s0] *= curve[:, None]
+        beat_gain *= curve
+    layer.meta = {**layer.meta, "limit_db": round(-20 * np.log10(max(float(beat_gain.min()), 1e-6)), 1)}
+    return layer.meta["limit_db"]
 
 
 def _inpaint_layer(
@@ -547,12 +754,15 @@ def _inpaint_layer(
     return Layer(start=w0 + seg_start, audio=segment, fade_in=xfade, fade_out=xfade, replace=True, label="inpaint")
 
 
-def _variants(shot: np.ndarray, sr: int) -> list[np.ndarray]:
-    """The same one-shot at -0.5 / 0 / +0.5 semitones so repeated hits don't sound robotic."""
+def _variants(shot: np.ndarray, sr: int, pitched: bool = False) -> list[np.ndarray]:
+    """The same one-shot slightly detuned either way, so repeated hits don't sound robotic:
+    +-0.5 semitones for drums and noises, but only +-0.1 (10 cents, like a played instrument)
+    for a pitched sound, which would otherwise go out of tune with the song."""
     variants = [shot]
     if len(shot) < 1024:
         return variants
-    for semitones in (-0.5, 0.5):
+    step = 0.1 if pitched else 0.5
+    for semitones in (-step, step):
         target = int(round(sr / 2 ** (semitones / 12)))
         variants.append(librosa.resample(np.ascontiguousarray(shot.T), orig_sr=sr, target_sr=target).T.astype(np.float32))
     return variants
@@ -562,6 +772,7 @@ def _report(
     backend: Backend, plan: Plan, events: list[SfxEvent], layers: list[Layer], notes: list[str],
     mixes: list[SectionMix] | None = None, info: MasterInfo | None = None, settings: GenerateSettings | None = None,
     separated: bool = False, base: np.ndarray | None = None, whole: bool = True, prompts: PromptPlan | None = None,
+    blend: str = "",
 ) -> str:
     by_role = {r: sum(e.role == r for e in events) for r in ROLES}
     role_text = ", ".join(f"{n} {r}" for r, n in by_role.items() if n) or "none"
@@ -575,6 +786,8 @@ def _report(
         + (f"; {sum(a.snapped for a in plan.accents)} nudged onto the beat" if any(a.snapped for a in plan.accents) else ""),
         f"- **Layers:** {', '.join(l.label for l in layers) or 'none'}",
     ]
+    if blend:
+        lines.append(f"- **Blending:** {blend}")
     if prompts is not None:
         lines.append(f"- **Prompts written by:** {prompts.source}" + (f" ({prompts.note})" if prompts.note else ""))
         if prompts.song_read:
@@ -640,13 +853,42 @@ def summary_markdown(analysis: Analysis, settings: GenerateSettings) -> str:
         f"**Video:** {fmt_time(a.duration)} · dancer tracked in {a.motion.detected_ratio:.0%} of frames",
         f"**Tempo:** {a.tempo:.0f} BPM ({tempo_note})",
         f"**Hits:** {len(hits)} found: {len(hits) - gaps} already land on a sound in the music, **{gaps} are gaps** to fill",
-        f"**Suggested style sections:** {', '.join(f'{fmt_time(s.start)}-{fmt_time(s.end)}' for s in a.suggestions) or 'none (type your own below)'}",
+        f"**Style beats** (where the style is danced most clearly, chosen automatically): "
+        f"{', '.join(f'{fmt_time(s.start)}-{fmt_time(s.end)}' for s in settings.sections) or 'none in the parts being edited'}",
         f"**Quiet but moving:** {', '.join(f'{fmt_time(q.start)}-{fmt_time(q.end)}' for q in a.quiet) or 'none'}",
         f"**Sound effects:** {len(plan.accents)} of {plan.candidates} candidate moves get one "
         f"(amount: {settings.sfx_amount}); the rest are left to the music",
         f"**Generating with the current settings:** about {plan.api_calls} Stable Audio calls "
         f"(~{plan.api_calls * 8} credits, ${plan.api_calls * 0.08:.2f}; repeats come from the cache for free)",
     ]
+    guess = getattr(a, "style", None)
+    if guess is not None:
+        why = ", ".join(guess.reasons) if guess.reasons else ""
+        detected = getattr(a, "detected_style", None)
+        if guess.chosen:
+            line = f"**Dance style (chosen by you):** **{guess.name}**. The generated music is styled to match it."
+            if detected is not None:
+                line += f" The AI detected {detected.name} ({detected.confidence:.0%})."
+            lines.insert(1, line)
+            guess = None
+    if guess is not None:
+        line = f"**Dance style (detected by AI):** **{guess.name}** · {guess.confidence:.0%} sure"
+        if why:
+            line += f" ({why}{'; the song suggests it too' if guess.music_hint else ''})"
+        second = guess.runner_up()
+        if second and second[1] >= 0.15:
+            line += f" · next closest: {PRESETS[second[0]].name} ({second[1]:.0%})"
+        line += ". The generated music is styled to match it."
+        if guess.model:
+            top, p = guess.model[0]
+            if guess.key in PRESETS and top == guess.key:
+                line += f" Second opinion, the AIST++-trained model: **agrees** ({p:.0%})."
+            elif guess.key == "vogue":
+                line += (f" Second opinion, the AIST++-trained model: {PRESETS[top].name} ({p:.0%}); "
+                         "it was never shown vogue, so it can't name it.")
+            else:
+                line += f" Second opinion, the AIST++-trained model: {PRESETS[top].name} ({p:.0%})."
+        lines.insert(1, line)
     tags, key = getattr(a, "tags", None), getattr(a, "key", None)
     if tags is not None or key:
         heard = tags.summary() if tags is not None else ""

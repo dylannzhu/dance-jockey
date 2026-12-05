@@ -23,10 +23,10 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from .config import CACHE_DIR
-from .styles import SOUND_WEIGHTS, Style
+from .styles import PRESETS, SOUND_WEIGHTS, Style
 
 CLAUDE_MODEL = "claude-opus-5-5"
-WRITER_VERSION = 1  # bump to invalidate cached plans when the instructions change
+WRITER_VERSION = 2  # bump to invalidate cached plans when the instructions change
 MAX_SOUNDS = 3
 MAX_PROMPT_CHARS = 450
 
@@ -85,8 +85,10 @@ turn into noise.
 syncopated stabs and hard stops; flowing movement wants a smooth rolling groove; floorwork wants \
 weight in the low end; rising energy wants a build. Blend in the requested dance style's musical \
 culture, and the user's notes if any, without abandoning the song's genre.
-- The fill groove (if fills are listed) is a neutral, supportive background groove for stretches \
-where the music drops out, so the style sections still stand out against it.
+- Every generated part should sound like one production. Section beats danced in the same style \
+share one kit and sound palette (only the feel changes from section to section). The fill groove \
+(if fills are listed), for stretches where the music drops out, is a sparse, stripped-back version \
+of that same palette, so the style sections still stand out against it.
 
 Stable Audio prompt craft: concrete comma-separated descriptors (genre, instruments, timbre, \
 rhythm, mood, production quality such as "professional studio mix"), no sentences addressed to \
@@ -257,11 +259,18 @@ def _genre_words(context: dict, style: Style) -> tuple[str, list[str], str]:
     return genre, instruments, (moods[0] if moods else "")
 
 
+def _flavour(style: Style) -> str:
+    """The beat a style is danced to, e.g. 'funk breakbeat, b-boy drum break, chopped funky drums'."""
+    return style.music or style.culture.split(":")[-1].strip()
+
+
 def builtin_plan(context: dict, style: Style, tempo: float, note: str = "") -> PromptPlan:
     genre, instruments, mood = _genre_words(context, style)
+    has_genre = bool((context["song"].get("ai_listening") or {}).get("genres"))
     key = context["song"].get("key")
     key_txt = f"in {key}" if key and key != "unclear" else ""
-    flavour = style.culture.split(":")[-1].split(",")[0].strip()
+    flavour = _flavour(style)
+    notes = ((context.get("requested_style") or {}).get("user_notes") or "").strip()[:120]
 
     # Sounds: one per kind of move, strongest kinds first, at most MAX_SOUNDS.
     groups: dict[str, list[dict]] = {}
@@ -274,7 +283,8 @@ def builtin_plan(context: dict, style: Style, tempo: float, note: str = "") -> P
         weight = _weight_for(move, accs)
         tail = "with a short tail" if any(a["hold_s"] >= 0.4 for a in accs) else "dry"
         sid = re.sub(r"[^a-z]+", "-", move.lower()).strip("-")
-        parts = [_MOVE_SOUND.get(move, _MOVE_SOUND["hit"]), f"{genre} production", key_txt if "boom" in _MOVE_SOUND.get(move, "") else "",
+        parts = [_MOVE_SOUND.get(move, _MOVE_SOUND["hit"]), f"{genre} production", notes,
+                 key_txt if "boom" in _MOVE_SOUND.get(move, "") else "",
                  "single one-shot, no music, clean attack, silence after", tail, "professional studio quality"]
         sounds.append(SoundSpec(sid, ", ".join(p for p in parts if p), weight, f"designed for the {move} moves"))
         for a in accs:
@@ -285,6 +295,9 @@ def builtin_plan(context: dict, style: Style, tempo: float, note: str = "") -> P
         for a in accs:
             accent_sound[a["index"]] = closest.id
 
+    # The song's genre and instruments, blended into every beat and the fill so they sound like one production.
+    blend = f"{genre} elements, {', '.join(instruments[:2])}" if has_genre and instruments else (
+        f"{genre} elements" if has_genre else "")
     beats: dict[int, tuple[str, str]] = {}
     for sec in context["sections"]:
         d = sec.get("dancer_here", {})
@@ -297,14 +310,23 @@ def builtin_plan(context: dict, style: Style, tempo: float, note: str = "") -> P
             extra.append("crisp claps")
         if d.get("energy_trend") == "rising" or sec.get("song_here", {}).get("shape") == "builds":
             extra.append("building energy")
-        parts = [f"{genre} instrumental beat", ", ".join(instruments), feel, *extra, mood, f"{flavour} influence",
+        # Each section follows the style danced in it (a routine can switch style mid-way).
+        here = sec.get("dance_style_here") or {}
+        sec_style = PRESETS.get(here.get("key")) if here.get("confidence", 0) >= 0.4 else None
+        sec_style = sec_style or style
+        sec_flavour = _flavour(sec_style)
+        # The dance style leads the beat; the song's genre and instruments come second so it still blends.
+        parts = [f"{sec_flavour}, instrumental", blend, feel, *extra, mood, notes,
                  f"{tempo:.0f} BPM", key_txt, "no vocals, steady tempo, professional studio mix"]
         beats[sec["index"]] = (", ".join(p for p in parts if p),
-                               f"{d.get('movement_quality', 'movement')} led by {d.get('led_by', 'the body')}")
+                               f"{sec_style.name} dancing here: {d.get('movement_quality', 'movement')} "
+                               f"led by {d.get('led_by', 'the body')}")
     fill = ""
     if context["fills"]:
-        fill = ", ".join(p for p in [f"minimal {genre} background groove", ", ".join(instruments[:2]), "supportive",
-                                     f"{tempo:.0f} BPM", key_txt, "no vocals, steady tempo, professional studio mix"] if p)
+        # A stripped-back version of the same sound as the beats, so the two sound like one track.
+        fill = ", ".join(p for p in [f"sparse stripped-back {flavour}, instrumental", blend, "minimal and supportive",
+                                     notes, f"{tempo:.0f} BPM", key_txt,
+                                     "no vocals, steady tempo, professional studio mix"] if p)
     song = context["song"]
     if song.get("silent"):
         read = f"No music in the video: building a {genre} score at {tempo:.0f} BPM from the movement."

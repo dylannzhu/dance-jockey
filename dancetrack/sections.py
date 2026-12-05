@@ -103,6 +103,31 @@ def intersect_sections(regions: list[Section], keep: list[Section], min_len: flo
     return sorted(out, key=lambda s: s.start)
 
 
+def snap_to_bars(spans: list[Section], bars: np.ndarray, regions: list[Section] | None = None) -> list[Section]:
+    """Move each span's edges to the nearest bar lines, so a generated part starts on the one and
+    stops at the end of a bar. A span stays inside its edit region; one that can't hold a whole
+    bar there is left as it was. Spans that end up overlapping are merged."""
+    out = []
+    for s in spans:
+        region = next((r for r in regions or [] if r.start - 1e-6 <= s.start and s.end <= r.end + 1e-6), None)
+        lo, hi = (region.start, region.end) if region else (-np.inf, np.inf)
+        inside = bars[(bars >= lo - 1e-6) & (bars <= hi + 1e-6)] if len(bars) else bars
+        if len(inside) < 2:
+            out.append(Section(s.start, s.end, s.label, s.score))
+            continue
+        a = float(inside[np.argmin(np.abs(inside - s.start))])
+        later = inside[inside > a + 1e-6]
+        b = float(later[np.argmin(np.abs(later - s.end))]) if len(later) else None
+        out.append(Section(a, b, s.label, s.score) if b is not None else Section(s.start, s.end, s.label, s.score))
+    merged: list[Section] = []
+    for s in sorted(out, key=lambda s: s.start):
+        if merged and s.start < merged[-1].end - 1e-6:
+            merged[-1].end = max(merged[-1].end, s.end)
+        else:
+            merged.append(s)
+    return merged
+
+
 def format_sections(sections: list[Section]) -> str:
     return ", ".join(f"{fmt_time(s.start)}-{fmt_time(s.end)}" for s in sections)
 
@@ -140,12 +165,14 @@ def suggest_sections(
         return []
     score = np.zeros(len(wf.centers))
     for feature, weight in style.signature.items():
-        v = wf.values[feature]
+        v = np.nan_to_num(wf.values[feature])  # an unmeasured feature (NaN) scores nothing
         score += weight * (v - v.mean()) / (v.std() + 1e-6)
     score = gaussian_filter1d(score, 1.0)
     z = (score - score.mean()) / (score.std() + 1e-6)
 
     regions = mask_to_regions(wf.centers, z > 0.6, min_len=min_len, merge_gap=1.0)
+    if not regions:  # a style danced in short bursts (e.g. waacking's whips): join bursts up to 2 s apart
+        regions = mask_to_regions(wf.centers, z > 0.6, min_len=min_len, merge_gap=2.0)
     for r in regions:
         sel = (wf.centers >= r.start) & (wf.centers <= r.end)
         r.score = float(z[sel].mean()) if sel.any() else 0.0

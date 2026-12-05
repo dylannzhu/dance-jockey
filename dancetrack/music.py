@@ -146,6 +146,70 @@ def local_beat_line(grid: np.ndarray, start: float, end: float, fallback_bpm: fl
     return period, t0 % period
 
 
+BEATS_PER_BAR = 4
+
+
+def beat_numbers(beats: np.ndarray) -> np.ndarray:
+    """Number each beat, counting a gap of about two beats as a missed one (as fit_beat_line does)."""
+    if len(beats) < 2:
+        return np.arange(len(beats))
+    gaps = np.diff(beats)
+    period = float(np.median(gaps))
+    return np.concatenate([[0], np.cumsum(np.maximum(1, np.round(gaps / period)))]).astype(int)
+
+
+def bar_phase(audio: np.ndarray, sr: int, beats: np.ndarray) -> int:
+    """Which beat starts the bars: the position in the bar (0-3, counted with beat_numbers) where
+    the low end is heaviest and the harmony changes. 0 when there's too little to judge.
+
+    Tested on 26 Stable Audio beats (which start on a bar line): low-end energy after the beat
+    finds the bar start in 17, chord change in 12, the kick-drum onset in only 7 (it peaks on
+    beat 4 as often as on the one), so the low end leads and the harmony helps.
+    """
+    numbers = beat_numbers(beats)
+    if len(beats) < 2 * BEATS_PER_BAR:
+        return 0
+    mono = audio.mean(axis=1) if audio.ndim == 2 else audio
+    y = librosa.resample(mono, orig_sr=sr, target_sr=ANALYSIS_SR) if sr != ANALYSIS_SR else mono
+    if np.sqrt(np.mean(y**2)) < 1e-4:
+        return 0
+    spec = np.abs(librosa.stft(y, n_fft=2048, hop_length=HOP))
+    freqs = librosa.fft_frequencies(sr=ANALYSIS_SR, n_fft=2048)
+    bass_energy = spec[(freqs > 30) & (freqs < 150)].sum(axis=0)
+    chroma = librosa.feature.chroma_stft(S=spec**2, sr=ANALYSIS_SR)
+    frames = np.clip(librosa.time_to_frames(beats, sr=ANALYSIS_SR, hop_length=HOP), 0, spec.shape[1] - 1)
+    low = np.log(np.array([bass_energy[f : f + 4].mean() for f in frames]) + 1e-9)
+    # Harmonic change at each beat: chroma over the two beats before it vs the two beats after.
+    change = np.zeros(len(beats))
+    for i in range(2, len(beats) - 2):
+        a = chroma[:, frames[i - 2] : frames[i]].mean(axis=1) if frames[i] > frames[i - 2] else None
+        b = chroma[:, frames[i] : frames[i + 2]].mean(axis=1) if frames[i + 2] > frames[i] else None
+        if a is not None and b is not None:
+            change[i] = 1.0 - float(a @ b) / (np.linalg.norm(a) * np.linalg.norm(b) + 1e-9)
+    z = lambda v: (v - v.mean()) / (v.std() + 1e-9)  # noqa: E731
+    score = z(low) + 0.5 * z(change)
+    pos = numbers % BEATS_PER_BAR
+    means = [float(score[pos == p].mean()) if (pos == p).any() else -np.inf for p in range(BEATS_PER_BAR)]
+    return int(np.argmax(means))
+
+
+def bar_phase_from_hits(beats: np.ndarray, hits: list[Hit]) -> int:
+    """With no music, bars start where the dancer hits hardest (they count from the one)."""
+    if len(beats) < 2 * BEATS_PER_BAR or not hits:
+        return 0
+    numbers = beat_numbers(beats)
+    t = np.array([h.time for h in hits])
+    w = np.array([h.strength for h in hits])
+    at_beat = np.array([w[np.abs(t - b) < 0.08].sum() for b in beats])
+    pos = numbers % BEATS_PER_BAR
+    return int(np.argmax([at_beat[pos == p].mean() if (pos == p).any() else -1 for p in range(BEATS_PER_BAR)]))
+
+
+def bar_lines(beats: np.ndarray, phase: int) -> np.ndarray:
+    """Times of the bar lines (the "one" of each bar)."""
+    return beats[beat_numbers(beats) % BEATS_PER_BAR == phase] if len(beats) else beats
+
+
 def beat_grid(music: MusicAnalysis, tempo: float, duration: float, hits: list[Hit] | None = None) -> np.ndarray:
     """Beat times that generated beats lock onto: the song's beats, or (no music) a grid at
     `tempo` shifted so that its beats land on as many of the dancer's hits as possible."""
@@ -205,27 +269,28 @@ def fit_loop_to_tempo(loop: np.ndarray, sr: int, target_bpm: float) -> LoopFit:
     return LoopFit(np.ascontiguousarray(loop, dtype=np.float32), beat_phase(mono, bpm), loop_bpm, matched)
 
 
-def align_to_song(loop: np.ndarray, song: np.ndarray, sr: int, period: float) -> float | None:
-    """How far into `loop` the song segment `song` starts, so their rhythms line up (seconds,
-    within one beat period). Both are (n, 2) at `sr` and already at the same tempo.
-
-    Cross-correlates fine-grained onset envelopes (5.8 ms frames), so the generated groove's
-    kicks and snares land with the song's, even for syncopated beats. None if the song is silent.
-    """
+def nudge_to_song(loop: np.ndarray, at: float, song: np.ndarray, sr: int, max_shift: float) -> float | None:
+    """Fine timing for placing `loop` time `at` at the start of the song segment `song`: the shift
+    (seconds, within +-max_shift) at which their onsets line up best, so the generated kicks and
+    snares land with the song's. None if the song segment is silent or too short to judge."""
     hop = 128
-    to_mono = lambda x: librosa.resample(x.mean(axis=1), orig_sr=sr, target_sr=ANALYSIS_SR)
-    song_m, loop_m = to_mono(song), to_mono(loop)
-    if np.sqrt(np.mean(song_m**2)) < 10 ** (-40 / 20):
+    to_mono = lambda x: librosa.resample(x.mean(axis=1), orig_sr=sr, target_sr=ANALYSIS_SR)  # noqa: E731
+    song_m = to_mono(song)
+    if len(song_m) < ANALYSIS_SR or np.sqrt(np.mean(song_m**2)) < 10 ** (-40 / 20):
+        return None
+    a = int(round((at - max_shift) * sr))
+    b = int(round((at + len(song) / sr + max_shift) * sr))
+    if a < 0 or b > len(loop):
         return None
     e_song = librosa.onset.onset_strength(y=song_m, sr=ANALYSIS_SR, hop_length=hop)
-    e_loop = librosa.onset.onset_strength(y=loop_m, sr=ANALYSIS_SR, hop_length=hop)
+    e_loop = librosa.onset.onset_strength(y=to_mono(loop[a:b]), sr=ANALYSIS_SR, hop_length=hop)
     e_song, e_loop = e_song - e_song.mean(), e_loop - e_loop.mean()
-    frames_per_beat = int(round(period * ANALYSIS_SR / hop))
-    n = min(len(e_song), len(e_loop) - frames_per_beat)
-    if n < 4 * frames_per_beat:
+    k = int(round(max_shift * ANALYSIS_SR / hop))
+    n = min(len(e_song), len(e_loop) - 2 * k)
+    if n < 2 * k:
         return None
-    scores = [float(np.dot(e_song[:n], e_loop[lag : lag + n])) for lag in range(frames_per_beat)]
-    return int(np.argmax(scores)) * hop / ANALYSIS_SR
+    scores = [float(np.dot(e_song[:n], e_loop[j : j + n])) for j in range(2 * k + 1)]
+    return (int(np.argmax(scores)) - k) * hop / ANALYSIS_SR
 
 
 def kick_envelope(mono: np.ndarray) -> np.ndarray:

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import itertools
+import re
 import threading
 import time
 import uuid
@@ -21,18 +22,29 @@ import numpy as np
 
 from .backends import BackendUnsupported, make_backend
 from .config import SAMPLE_RATE
-from .mastering import polish_generated
+from .mastering import match_loudness, polish_generated
 from .media import mux_video, write_wav
-from .mixer import Layer, SfxEvent, attack_time
-from .pipeline import StudioSeed, _beat_layer, _inpaint_layer, make_sound, mixdown
+from .mixer import Layer, SfxEvent, _fade_shape, attack_time, db_to_gain
+from .music import fit_loop_to_tempo
+from .pipeline import StudioSeed, _beat_layer, _fit_section, _follow_song, _highpass, _inpaint_layer, make_sound, mixdown
 from .sections import Section, fmt_time
 from .stable_audio import StableAudioError
 from .styles import SOUND_WEIGHTS
 
 MAX_SESSIONS = 4  # sessions hold the whole song and its stems in memory
 MAX_UNDO = 60
+MIN_CLIP = 0.02  # shortest clip a trim or split may leave, seconds
+DECLICK = 0.005
 STEM_NAMES = {"vocals": "Vocals", "drums": "Drums", "bass": "Bass", "other": "Other / melody", "mix": "Original song"}
-LAYER_TRACK = {"beat": "beats", "inpaint": "beats", "fill": "fills"}
+LAYER_TRACK = {"beat": "beats", "inpaint": "beats", "fill": "fills", "custom": "custom"}
+LAYER_TRACKS = ("beats", "fills", "custom")
+# What the studio's "Create" tab can ask Stable Audio for.
+ASSET_KINDS = {
+    "hit": "One-shot hit",  # trimmed to a tight one-shot, lands on the sound-effects lane
+    "loop": "Loop / beat",  # stretched to the song's tempo, starts on its first beat
+    "sound": "Sound / texture",  # kept whole: risers, ambiences, vocal chops, swells...
+}
+MAX_ASSET_SECONDS = 30.0
 
 
 class StudioError(RuntimeError):
@@ -49,6 +61,12 @@ class Clip:
     sound_id: str = ""  # sound effects: which palette sound
     variant: int = 0
     layer: Layer | None = None  # beats and fills: the generated audio and how it sits in the mix
+    # Non-destructive trim: the clip plays its source from `offset` seconds for `dur` seconds (None: to the end).
+    offset: float = 0.0
+    dur: float | None = None
+    # Fades for sound-effect clips (beats and fills keep theirs on the layer).
+    fade_in: float = 0.0
+    fade_out: float = 0.0
 
 
 @dataclass
@@ -78,6 +96,9 @@ class Session:
     message: str = ""
     lock: threading.Lock = field(default_factory=threading.Lock)
     ids: itertools.count = field(default_factory=itertools.count)
+    clipboard: list[Clip] = field(default_factory=list)  # copied clips (not part of undo)
+    # Sounds made in the Create tab. Generating costs credits, so they outlive undo.
+    library: list[dict] = field(default_factory=list)
 
     def clip(self, clip_id: str) -> Clip:
         for c in self.clips:
@@ -95,12 +116,42 @@ class Session:
         variants = self.palette[c.sound_id]
         return variants[c.variant % len(variants)]
 
+    def source(self, c: Clip) -> np.ndarray:
+        """The clip's whole, untrimmed audio."""
+        return self.sound_audio(c) if c.track == "sfx" else c.layer.audio
+
+    def src_len(self, c: Clip) -> float:
+        return len(self.source(c)) / SAMPLE_RATE
+
+    def audio(self, c: Clip) -> np.ndarray:
+        """The part of the source the clip plays, after trimming."""
+        src = self.source(c)
+        a = min(len(src), int(round(c.offset * SAMPLE_RATE)))
+        b = len(src) if c.dur is None else min(len(src), a + int(round(c.dur * SAMPLE_RATE)))
+        return src[a:b]
+
     def lead(self, c: Clip) -> float:
-        return attack_time(self.sound_audio(c)) if c.track == "sfx" else 0.0
+        """Seconds from the clip's start to its hit (sound effects); 0 if the hit was trimmed away."""
+        return max(0.0, attack_time(self.sound_audio(c)) - c.offset) if c.track == "sfx" else 0.0
 
     def length(self, c: Clip) -> float:
-        audio = self.sound_audio(c) if c.track == "sfx" else c.layer.audio
-        return len(audio) / SAMPLE_RATE
+        return len(self.audio(c)) / SAMPLE_RATE
+
+    def end(self, c: Clip) -> float:
+        return c.start + self.length(c)
+
+    def fades(self, c: Clip) -> tuple[float, float]:
+        return (c.layer.fade_in, c.layer.fade_out) if c.layer else (c.fade_in, c.fade_out)
+
+    def set_fades(self, c: Clip, fade_in: float | None = None, fade_out: float | None = None) -> None:
+        target = c.layer if c.layer else c
+        if fade_in is not None:
+            target.fade_in = float(np.clip(fade_in, 0.0, 8.0))
+        if fade_out is not None:
+            target.fade_out = float(np.clip(fade_out, 0.0, 8.0))
+
+    def trimmed(self, c: Clip) -> bool:
+        return c.offset > 1e-6 or c.dur is not None
 
 
 SESSIONS: dict[str, Session] = {}
@@ -117,7 +168,8 @@ def create_session(seed: StudioSeed) -> Session:
     s = Session(sid, seed, sdir, [], [], dict(seed.palette), copy.deepcopy(seed.sounds))
     stem_keys = list(seed.stems) if seed.stems else ["mix"]
     s.tracks = [Track(f"orig:{k}", STEM_NAMES.get(k, k.title())) for k in stem_keys]
-    s.tracks += [Track("sfx", "Sound effects"), Track("beats", "Style beats"), Track("fills", "Fills")]
+    s.tracks += [Track("sfx", "Sound effects"), Track("beats", "Style beats"), Track("fills", "Fills"),
+                 Track("custom", "Your sounds")]
     for ev in seed.events:
         s.clips.append(Clip(_new_id(s), "sfx", ev.time, ev.gain_db, sound_id=ev.sound_id, variant=ev.variant))
     for layer in seed.layers:
@@ -160,11 +212,24 @@ def build_mix_inputs(s: Session) -> tuple[list[SfxEvent], list[Layer], dict[str,
     for c in s.clips:
         if c.mute or not audible[c.track]:
             continue
+        audio = s.audio(c)
+        if len(audio) == 0:
+            continue
+        # Cut edges get at least a few milliseconds of fade so splits and trims never click.
+        declick = DECLICK if s.trimmed(c) else 0.0
+        fade_in, fade_out = s.fades(c)
         if c.track == "sfx":
+            start = c.start
+            if start < 0:  # starts before the video: drop the part before 0
+                audio, start = audio[int(round(-start * SAMPLE_RATE)):], 0.0
+            if fade_in or fade_out or declick:
+                audio = audio * _fade_shape(len(audio), int(max(fade_in, declick) * SAMPLE_RATE),
+                                            int(max(fade_out, declick) * SAMPLE_RATE))[:, None]
             role = SOUND_WEIGHTS[s.sounds[c.sound_id]["weight"]]["role"]
-            events.append(SfxEvent(c.start, s.sound_audio(c), c.gain_db + gains["sfx"], role, c.sound_id, c.variant))
+            events.append(SfxEvent(start, audio, c.gain_db + gains["sfx"], role, c.sound_id, c.variant))
         else:
-            layers.append(replace(c.layer, start=c.start, gain_db=c.gain_db + gains[c.track]))
+            layers.append(replace(c.layer, audio=audio, start=c.start, gain_db=c.gain_db + gains[c.track],
+                                  fade_in=max(fade_in, declick), fade_out=max(fade_out, declick)))
     track_db = {}
     for t in s.tracks:
         if t.id.startswith("orig:"):
@@ -217,6 +282,16 @@ def _snapshot(s: Session) -> tuple:
 
 def _restore(s: Session, snap: tuple) -> None:
     s.clips, s.tracks, s.palette, s.sounds, s.sound_rev = snap
+    _keep_library_sounds(s)
+
+
+def _keep_library_sounds(s: Session) -> None:
+    """Hits made in the Create tab stay in the palette even when undo goes back before them."""
+    for a in s.library:
+        if a["kind"] == "hit" and a["sound_id"] not in s.palette:
+            s.palette[a["sound_id"]] = a["variants"]
+            s.sounds[a["sound_id"]] = {"prompt": a["prompt"], "weight": a["weight"], "used_for": "made in the studio"}
+            s.sound_rev.setdefault(a["sound_id"], 0)
 
 
 def apply_edit(sid: str, op: dict) -> dict:
@@ -226,6 +301,19 @@ def apply_edit(sid: str, op: dict) -> dict:
         s.message = ""
         kind = op.get("op")
         try:
+            if kind == "copy":  # changes nothing in the mix: no undo step, no new preview
+                _copy(s, op.get("ids") or [])
+                return state(s)
+            if kind == "create":  # adds to the library only (the mix is unchanged until it's placed)
+                asset = _create_asset(s, op)
+                if op.get("place_at") is None:
+                    return state(s)
+                op = {"op": "place", "asset": asset["id"], "time": op["place_at"]}
+                kind = "place"
+            if kind == "drop_asset":
+                s.library = [a for a in s.library if a["id"] != op.get("asset")]
+                s.message = "Removed from your sounds (clips already placed keep playing)."
+                return state(s)
             if kind == "undo":
                 if not s.undo:
                     raise StudioError("Nothing to undo.")
@@ -254,11 +342,31 @@ def _apply(s: Session, kind: str, op: dict) -> None:
         for item in op.get("clips") or [{"id": op["id"], "start": op["start"]}]:
             c = s.clip(item["id"])
             c.start = float(np.clip(float(item["start"]), -s.lead(c), duration - 0.05))
-    elif kind == "gain":
-        s.clip(op["id"]).gain_db = float(np.clip(float(op["db"]), -40, 12))
+    elif kind == "gain":  # {"id", "db"} | {"clips": [{"id", "db"}]} | {"ids", "delta"}
+        if "ids" in op:
+            items = [(s.clip(i), s.clip(i).gain_db + float(op["delta"])) for i in op["ids"]]
+        else:
+            items = [(s.clip(it["id"]), float(it["db"])) for it in (op.get("clips") or [op])]
+        for c, value in items:
+            c.gain_db = float(np.clip(value, -40, 12))
     elif kind == "mute":
-        c = s.clip(op["id"])
-        c.mute = bool(op.get("value", not c.mute))
+        cs = [s.clip(i) for i in (op.get("ids") or [op["id"]])]
+        value = op.get("value", not all(c.mute for c in cs))
+        for c in cs:
+            c.mute = bool(value)
+    elif kind == "split":
+        _split(s, float(op["time"]), op.get("ids"))
+    elif kind == "trim":
+        _trim(s, s.clip(op["id"]), op)
+    elif kind == "cut":
+        _copy(s, op["ids"])
+        ids = set(op["ids"])
+        s.clips = [c for c in s.clips if c.id not in ids]
+        s.message = f"Cut {len(ids)} clip{'s' if len(ids) != 1 else ''}"
+    elif kind == "paste":
+        _paste(s, float(op["time"]))
+    elif kind == "place":
+        _place(s, op["asset"], float(op["time"]), op.get("track"))
     elif kind == "delete":
         ids = set(op.get("ids") or [op["id"]])
         s.clips = [c for c in s.clips if c.id not in ids]
@@ -289,15 +397,13 @@ def _apply(s: Session, kind: str, op: dict) -> None:
             raise StudioError("Only sound-effect clips can swap sounds.")
         hit = c.start + s.lead(c)
         c.sound_id = op["sound"]
+        c.offset, c.dur = 0.0, None  # a different sound has a different length
         c.start = hit - s.lead(c)
     elif kind == "fade":
-        c = s.clip(op["id"])
-        if c.layer is None:
-            raise StudioError("Fades are for beats and fills.")
-        if "fade_in" in op:
-            c.layer.fade_in = float(np.clip(float(op["fade_in"]), 0.0, 8.0))
-        if "fade_out" in op:
-            c.layer.fade_out = float(np.clip(float(op["fade_out"]), 0.0, 8.0))
+        for i in op.get("ids") or [op["id"]]:
+            c = s.clip(i)
+            s.set_fades(c, float(op["fade_in"]) if "fade_in" in op else None,
+                        float(op["fade_out"]) if "fade_out" in op else None)
     elif kind == "under":  # how far each part of the original song goes down underneath a beat
         c = s.clip(op["id"])
         if c.layer is None:
@@ -328,6 +434,168 @@ def _apply(s: Session, kind: str, op: dict) -> None:
         raise StudioError(f"Unknown edit '{kind}'.")
 
 
+def _clone(s: Session, c: Clip, **changes) -> Clip:
+    return replace(c, id=_new_id(s), layer=replace(c.layer) if c.layer else None, **changes)
+
+
+def _split(s: Session, t: float, ids: list[str] | None) -> None:
+    """Cut clips in two at time t: the selected ones, or every clip under t when none are given."""
+    targets = [s.clip(i) for i in ids] if ids else list(s.clips)
+    done = 0
+    for c in targets:
+        cut = t - c.start
+        length = s.length(c)
+        if cut < MIN_CLIP or cut > length - MIN_CLIP:
+            continue
+        fade_in, fade_out = s.fades(c)
+        right = _clone(s, c, start=t, offset=c.offset + cut, dur=length - cut)
+        c.dur = cut
+        s.set_fades(c, fade_in, 0.0)  # the cut edges only get the short de-click fade
+        s.set_fades(right, 0.0, fade_out)
+        s.clips.insert(s.clips.index(c) + 1, right)
+        done += 1
+    if not done:
+        raise StudioError("Nothing to split there: put the playhead inside a clip"
+                          + (" you selected." if ids else "."))
+    s.message = f"Split {done} clip{'s' if done != 1 else ''} at {fmt_time(t)}"
+
+
+def _trim(s: Session, c: Clip, op: dict) -> None:
+    """Move a clip's start or end edge (non-destructive), or restore its full length."""
+    if op.get("reset"):
+        c.start -= c.offset
+        c.offset, c.dur = 0.0, None
+        return
+    src_len, end = s.src_len(c), s.end(c)
+    t = float(op["time"])
+    if op.get("edge") == "start":
+        t = float(np.clip(t, c.start - c.offset, end - MIN_CLIP))
+        c.offset += t - c.start
+        c.start = t
+        c.dur = end - t
+    else:
+        c.dur = float(np.clip(t - c.start, MIN_CLIP, src_len - c.offset))
+    if c.offset <= 1e-6 and c.dur is not None and c.dur >= src_len - 1e-4:
+        c.offset, c.dur = 0.0, None  # back to full length
+
+
+def _copy(s: Session, ids: list[str]) -> None:
+    clips = [s.clip(i) for i in ids]
+    if not clips:
+        raise StudioError("Select clips to copy first.")
+    s.clipboard = [replace(c, layer=replace(c.layer) if c.layer else None) for c in clips]
+    s.message = f"Copied {len(clips)} clip{'s' if len(clips) != 1 else ''}"
+
+
+def _paste(s: Session, t: float) -> None:
+    """Paste the clipboard so its first hit (or start) lands at t, keeping the clips' spacing."""
+    if not s.clipboard:
+        raise StudioError("Nothing to paste: copy or cut clips first.")
+    anchor = min(c.start + s.lead(c) for c in s.clipboard)
+    duration = s.seed.analysis.duration
+    for src in s.clipboard:
+        new = _clone(s, src, start=src.start + (t - anchor))
+        if new.track == "sfx" and new.sound_id not in s.palette:
+            continue
+        new.start = float(np.clip(new.start, -s.lead(new), duration - 0.05))
+        s.clips.append(new)
+    n = len(s.clipboard)
+    s.message = f"Pasted {n} clip{'s' if n != 1 else ''} at {fmt_time(max(0.0, t))}"
+
+
+def _label(prompt: str) -> str:
+    words = prompt.split()
+    return " ".join(words[:5]) + ("…" if len(words) > 5 else "")
+
+
+def _sound_id(s: Session, prompt: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "_", " ".join(prompt.lower().split()[:3])).strip("_")[:24] or "sound"
+    sid, n = base, 2
+    while sid in s.palette or any(a.get("sound_id") == sid for a in s.library):
+        sid, n = f"{base}_{n}", n + 1
+    return sid
+
+
+def _generate_audio(s: Session, kind: str, prompt: str, seconds: float) -> np.ndarray:
+    """A loop (on the song's tempo, starting on its first beat) or a whole sound, levelled to the song."""
+    backend = make_backend(s.seed.settings.backend)
+    ref = s.seed.ref_lufs
+    if kind == "loop":
+        bpm = float(s.seed.analysis.tempo)
+        text = prompt if re.search(r"\d+\s*bpm", prompt, re.I) else f"{prompt}, {bpm:.0f} BPM"
+        raw = backend.loop(text, seconds + 1.0, bpm, _next_seed(s))
+        fit = fit_loop_to_tempo(raw, SAMPLE_RATE, bpm)
+        if not fit.matched:
+            s.message = (f"The loop came back at {fit.measured_bpm or 0:.0f} BPM, too far from {bpm:.0f} to stretch "
+                         "cleanly, so it may drift off the beat. Try a new take.")
+        audio = fit.audio[int(round(fit.phase * SAMPLE_RATE)):]  # starts on its first beat
+        audio = audio[: int(seconds * SAMPLE_RATE)]
+        audio = match_loudness(audio, ref - 3.0, SAMPLE_RATE)
+    else:
+        raw = backend.sfx(prompt, seconds, _next_seed(s), "texture")
+        audio = match_loudness(_highpass(raw, SAMPLE_RATE), ref - 6.0, SAMPLE_RATE)
+    return polish_generated(audio.astype(np.float32), SAMPLE_RATE)
+
+
+def _create_asset(s: Session, op: dict) -> dict:
+    """Prompt Stable Audio for a new sound and keep it in the library, ready to drag onto the timeline."""
+    prompt = " ".join((op.get("prompt") or "").split())
+    if not prompt:
+        raise StudioError("Describe the sound you want first.")
+    kind = op.get("kind", "hit")
+    if kind not in ASSET_KINDS:
+        raise StudioError(f"Unknown kind of sound '{kind}'.")
+    aid = f"a{len(s.library) + 1}_{uuid.uuid4().hex[:4]}"
+    asset = {"id": aid, "kind": kind, "prompt": prompt}
+    if kind == "hit":
+        weight = op.get("weight") if op.get("weight") in SOUND_WEIGHTS else "medium"
+        sound_id = _sound_id(s, prompt)
+        notes: list[str] = []
+        variants = make_sound(make_backend(s.seed.settings.backend), sound_id, prompt, weight, _next_seed(s),
+                              s.seed.ref_lufs, SAMPLE_RATE, notes.append, tone=s.seed.tone,
+                              key=getattr(s.seed.analysis, "key", None))
+        asset.update(sound_id=sound_id, weight=weight, variants=variants, audio=variants[0])
+        _keep_library_sounds_one(s, asset)
+        s.message = " ".join(notes) or f"Made '{sound_id}': drag it onto the timeline."
+    else:
+        seconds = float(np.clip(float(op.get("seconds") or 8.0), 1.0, MAX_ASSET_SECONDS))
+        s.message = ""
+        asset.update(seconds=seconds, audio=_generate_audio(s, kind, prompt, seconds))
+        s.message = s.message or f"Made '{_label(prompt)}': drag it onto the timeline."
+    asset["path"] = write_wav(s.dir / f"asset_{aid}.wav", asset["audio"])
+    s.library.insert(0, asset)
+    return asset
+
+
+def _keep_library_sounds_one(s: Session, a: dict) -> None:
+    s.palette[a["sound_id"]] = a["variants"]
+    s.sounds[a["sound_id"]] = {"prompt": a["prompt"], "weight": a["weight"], "used_for": "made in the studio"}
+    s.sound_rev[a["sound_id"]] = s.sound_rev.get(a["sound_id"], -1) + 1
+
+
+def _place(s: Session, asset_id: str, t: float, track: str | None) -> None:
+    """Put a library sound on the timeline at t (for hits: where the hit lands)."""
+    a = next((x for x in s.library if x["id"] == asset_id), None)
+    if a is None:
+        raise StudioError("That sound is no longer in your library.")
+    duration = s.seed.analysis.duration
+    if a["kind"] == "hit":
+        _keep_library_sounds(s)
+        new = Clip(_new_id(s), "sfx", 0.0, 0.0, sound_id=a["sound_id"])
+        new.start = float(np.clip(t - s.lead(new), -s.lead(new), duration - 0.05))
+        s.clips.append(new)
+        s.message = f"Placed '{a['sound_id']}' at {fmt_time(max(0.0, t))}"
+        return
+    track = track if track in LAYER_TRACKS else "custom"
+    t = float(np.clip(t, 0.0, duration - 0.05))
+    length = len(a["audio"]) / SAMPLE_RATE
+    layer = Layer(start=t, audio=a["audio"], fade_in=0.0 if a["kind"] == "loop" else 0.02, fade_out=0.3, duck_db=0.0,
+                  label=_label(a["prompt"]), prompt=a["prompt"], span=(t, t + length),
+                  meta={"kind": "custom", "asset_kind": a["kind"], "seconds": a["seconds"], "asset": a["id"]})
+    s.clips.append(Clip(_new_id(s), track, t, layer=layer))
+    s.message = f"Placed '{_label(a['prompt'])}' at {fmt_time(t)}"
+
+
 def _next_seed(s: Session) -> int:
     s.regen_count += 1
     return int(s.seed.settings.seed) + 7919 * s.regen_count
@@ -343,11 +611,13 @@ def _regen_sound(s: Session, sound_id: str, prompt: str) -> None:
     notes: list[str] = []
     backend = make_backend(s.seed.settings.backend)
     s.palette[sound_id] = make_sound(backend, sound_id, prompt, info["weight"], _next_seed(s), s.seed.ref_lufs,
-                                     SAMPLE_RATE, notes.append)
+                                     SAMPLE_RATE, notes.append, tone=s.seed.tone,
+                                     key=getattr(s.seed.analysis, "key", None))
     s.sounds[sound_id] = {**info, "prompt": prompt}
     s.sound_rev[sound_id] = s.sound_rev.get(sound_id, 0) + 1
     for c in s.clips:
         if c.id in hits:  # keep each hit where it was: the new sound's attack may differ
+            c.offset, c.dur = 0.0, None
             c.start = hits[c.id] - s.lead(c)
     s.message = " ".join(notes) or f"New take of '{sound_id}' on {len(hits)} clip{'s' if len(hits) != 1 else ''}."
 
@@ -359,21 +629,41 @@ def _regen_layer(s: Session, c: Clip, prompt: str) -> None:
     seed, analysis, layer = s.seed, s.seed.analysis, c.layer
     prompt = prompt or layer.prompt
     span_len = (layer.span[1] - layer.span[0]) if layer.span else s.length(c)
-    span = Section(max(0.0, c.start), min(analysis.duration, c.start + span_len))
+    lead_in = float(layer.meta.get("preroll", 0.0))  # a beat's clip starts this far before its bar line
+    span = Section(max(0.0, c.start + lead_in), min(analysis.duration, c.start + lead_in + span_len))
     backend = make_backend(seed.settings.backend)
     notes: list[str] = []
     kind = layer.meta.get("kind", "beat")
+    if kind == "custom":
+        akind = layer.meta.get("asset_kind", "sound")
+        seconds = float(layer.meta.get("seconds", s.src_len(c)))
+        audio = _generate_audio(s, akind, prompt, seconds)
+        c.layer = replace(layer, audio=audio, prompt=prompt, label=_label(prompt))
+        c.offset, c.dur = 0.0, None
+        s.message = f"New take of '{_label(prompt)}'."
+        return
     if kind == "inpaint":
         new = _inpaint_layer(backend, prompt, analysis, span, seed.base, _next_seed(s), SAMPLE_RATE)
     else:
         level = layer.level_lufs if layer.level_lufs is not None else seed.ref_lufs
         new = _beat_layer(backend, prompt, analysis, span, _next_seed(s), SAMPLE_RATE, level_lufs=level,
                           duck_db=layer.duck_db, label=layer.label, say=notes.append,
-                          song=seed.base if kind == "beat" else None)
+                          song=seed.base if kind == "beat" else None, tone=seed.tone)
         new.audio = polish_generated(new.audio, SAMPLE_RATE, carve_vocals=bool(layer.meta.get("carve")))
-    c.layer = replace(layer, audio=new.audio, prompt=prompt, span=(span.start, span.end),
+    audio = new.audio
+    if kind == "beat" and not analysis.music.silent:
+        # Fit the new take where it'll play, like the first one was (level, and no peakier than the
+        # song there). The clip's gain already holds the first take's fit plus any fader move, so
+        # only the difference goes into the audio and the fader move is kept.
+        fit = replace(layer, audio=audio, start=new.start, gain_db=0.0, meta=dict(layer.meta))
+        music = seed.base if seed.stems is None else seed.stems["drums"] + seed.stems["bass"] + seed.stems["other"]
+        _follow_song(fit, music, SAMPLE_RATE, 60.0 / analysis.tempo)
+        _fit_section(fit, seed.base, seed.stems, SAMPLE_RATE)
+        audio = fit.audio * db_to_gain(fit.gain_db - float(layer.meta.get("fit_db", 0.0)))
+    c.layer = replace(layer, audio=audio, prompt=prompt, span=(span.start, span.end),
                       fade_in=layer.fade_in, fade_out=layer.fade_out, replace=new.replace or layer.replace)
     c.start = new.start
+    c.offset, c.dur = 0.0, None
     s.message = " ".join(notes) or f"New take of the {layer.label} at {fmt_time(span.start)}."
 
 
@@ -438,24 +728,25 @@ def _static(s: Session) -> dict:
 def state(s: Session, error: str = "") -> dict:
     clips = []
     for c in s.clips:
-        length = s.length(c)
+        length, src_len = s.length(c), s.src_len(c)
+        fade_in, fade_out = s.fades(c)
+        common = {"offset": round(c.offset, 4), "src_len": round(src_len, 4), "fade_in": fade_in, "fade_out": fade_out}
         if c.track == "sfx":
             info = s.sounds[c.sound_id]
-            label, peaks = c.sound_id, _peaks(s.sound_audio(c), 40)
+            label, peaks = c.sound_id, _peaks(s.sound_audio(c), 60)
             extra = {"sound": c.sound_id, "weight": info["weight"]}
         else:
-            label, peaks = c.layer.label, _peaks(c.layer.audio, int(min(900, max(40, length * 30))))
+            # Peaks of the whole source, so the browser can show a trim as a window onto it.
+            label, peaks = c.layer.label, _peaks(c.layer.audio, int(min(900, max(40, src_len * 30))))
             extra = {
                 "prompt": c.layer.prompt,
                 "kind": c.layer.meta.get("kind", "beat"),
-                "fade_in": c.layer.fade_in,
-                "fade_out": c.layer.fade_out,
                 "under": (c.layer.stem_db if (s.seed.stems and c.layer.stem_db is not None)
                           else {"mix": -120.0 if c.layer.replace else -abs(c.layer.duck_db)}),
             }
         clips.append({"id": c.id, "track": c.track, "start": round(c.start, 4), "length": round(length, 4),
                       "lead": round(s.lead(c), 4), "gain_db": round(c.gain_db, 2), "mute": c.mute, "label": label,
-                      "peaks": peaks, **extra})
+                      "peaks": peaks, **common, **extra})
     sounds = [
         {"id": k, "prompt": v["prompt"], "weight": v["weight"], "used_for": v.get("used_for", ""),
          "count": sum(1 for c in s.clips if c.sound_id == k), "url": _url(_sound_file(s, k))}
@@ -471,6 +762,15 @@ def state(s: Session, error: str = "") -> dict:
         "sounds": sounds,
         "can_undo": bool(s.undo),
         "can_redo": bool(s.redo),
+        "clipboard": len(s.clipboard),
+        "library": [
+            {"id": a["id"], "kind": a["kind"], "kind_name": ASSET_KINDS[a["kind"]], "prompt": a["prompt"],
+             "label": a.get("sound_id") or _label(a["prompt"]), "weight": a.get("weight", ""),
+             "seconds": round(len(a["audio"]) / SAMPLE_RATE, 3),
+             "lead": round(attack_time(a["audio"]), 4) if a["kind"] == "hit" else 0.0,
+             "peaks": _peaks(a["audio"], 80), "url": _url(a["path"])}
+            for a in s.library
+        ],
         "backend": s.seed.settings.backend,
         "message": s.message,
         "error": error,

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pyloudnorm
 from pedalboard import Compressor, HighpassFilter, Pedalboard, PeakFilter
-from scipy.ndimage import maximum_filter1d, minimum_filter1d
+from scipy.ndimage import maximum_filter1d, minimum_filter1d, uniform_filter1d
 from scipy.signal import resample_poly
 
 from .config import SAMPLE_RATE
@@ -119,7 +119,14 @@ def limiter_gain(
         g = want if want < g else want + (g - want) * rel
         gain_blocks[i] = g
     gain = np.interp(np.arange(len(need)), np.arange(nb) * blk + blk / 2, gain_blocks)
-    return np.minimum(gain, need).astype(np.float32)  # never let a peak through between block centres
+    gain = np.minimum(gain, need)  # never let a peak through between block centres
+    # `need` steps from one sample to the next, and a gain that steps splatters clicks and fizz
+    # right up the spectrum. Ease each step over ~1 ms: two box averages over the minimum of
+    # their reach, which can only ever come out at or below the curve, so no peak gets through.
+    k = max(1, int(0.0005 * sr))
+    eased = minimum_filter1d(gain, size=4 * k + 1, mode="nearest")
+    eased = uniform_filter1d(uniform_filter1d(eased, size=2 * k + 1, mode="nearest"), size=2 * k + 1, mode="nearest")
+    return np.minimum(eased, gain).astype(np.float32)
 
 
 def limit_true_peak(

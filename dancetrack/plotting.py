@@ -11,11 +11,11 @@ from .mixer import SfxEvent
 from .sections import Section, intersect_sections
 from .theme import INK, SAND, SLATE, TAUPE
 
-C_GAP = "#F0904A"  # hit with no sound on it yet
-C_COVERED = "#5CC593"  # hit the music already accents
-C_SECTION = "#A77BDB"
-C_QUIET = "#5AA6E0"
-C_SFX = "#F2557F"
+C_GAP = "#D2A065"  # hit with no sound on it yet
+C_COVERED = "#8FB39A"  # hit the music already accents
+C_SECTION = "#A895C2"
+C_QUIET = "#8AA6C1"
+C_SFX = "#C98B8B"
 C_LINE = SAND
 
 

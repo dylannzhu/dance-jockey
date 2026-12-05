@@ -74,6 +74,11 @@ def prepare_one_shot(audio: np.ndarray, sr: int = SAMPLE_RATE, max_len: float = 
                 break
 
     out = audio[start:end].astype(np.float32, copy=True)
+    # A 2 ms fade-in where the clip is cut (3 ms before the hit): cutting into the waveform
+    # leaves a step, a faint click with energy right up to 22 kHz.
+    lead = min(len(out) // 4, int(0.002 * sr), max(0, main_peak - start))
+    if lead > 1:
+        out[:lead] *= (0.5 - 0.5 * np.cos(np.pi * np.linspace(0, 1, lead, dtype=np.float32)))[:, None]
     fade = min(len(out) // 4, int(0.03 * sr))
     if fade > 0:
         out[-fade:] *= np.linspace(1, 0, fade, dtype=np.float32)[:, None]
@@ -116,12 +121,15 @@ def attack_time(audio: np.ndarray, sr: int = SAMPLE_RATE) -> float:
 
 
 def _fade_shape(n: int, fade_in: int, fade_out: int) -> np.ndarray:
+    """Gain curve with equal-power (quarter-sine) fades. Where a generated part fades in as the
+    original dips (or back), the two together hold their loudness through the change instead of
+    sagging in the middle, and it eases into full level rather than arriving at a corner."""
     shape = np.ones(n, np.float32)
     fade_in, fade_out = min(fade_in, n // 2), min(fade_out, n // 2)
     if fade_in:
-        shape[:fade_in] = np.linspace(0, 1, fade_in)
+        shape[:fade_in] = np.sin(0.5 * np.pi * np.linspace(0, 1, fade_in))
     if fade_out:
-        shape[n - fade_out :] = np.minimum(shape[n - fade_out :], np.linspace(1, 0, fade_out))
+        shape[n - fade_out :] = np.minimum(shape[n - fade_out :], np.cos(0.5 * np.pi * np.linspace(0, 1, fade_out)))
     return shape
 
 
@@ -171,7 +179,10 @@ def render_mix(
             else:
                 target = db_to_gain(-abs(layer.duck_db))
             if target != 1.0:
-                duck(k, start, 1.0 - (1.0 - target) * shape)
+                # The complement of the layer's fade in power, not amplitude: as the layer fades
+                # in (sin), what it replaces fades out (towards cos), so the two together hold
+                # their loudness through the change. 1 - shape would leave a 2-3 dB hole midway.
+                duck(k, start, np.sqrt(np.maximum(0.0, 1.0 - (1.0 - target**2) * shape**2)).astype(np.float32))
 
     pre, post = int(0.01 * sr), int(0.15 * sr)
     duck_shape = 1.0 - (1.0 - db_to_gain(-sfx_duck_db)) * _fade_shape(pre + post, pre, int(0.1 * sr))
