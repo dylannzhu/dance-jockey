@@ -8,6 +8,8 @@ from pathlib import Path
 
 import librosa
 import numpy as np
+from pedalboard import time_stretch
+import scipy.stats
 from scipy.ndimage import gaussian_filter1d, uniform_filter1d
 
 from .config import ANALYSIS_SR
@@ -47,6 +49,8 @@ def analyze_music(path: str | Path) -> MusicAnalysis:
     env_times = librosa.frames_to_time(np.arange(len(env)), sr=sr, hop_length=HOP)
     tempo, beats = librosa.beat.beat_track(onset_envelope=env, sr=sr, hop_length=HOP, units="time")
     tempo = float(np.atleast_1d(tempo)[0])
+    if len(beats) >= 4:
+        tempo = 60.0 / fit_beat_line(np.asarray(beats, dtype=float))[0]  # precise, not quantised
     onset_frames = librosa.onset.onset_detect(onset_envelope=env, sr=sr, hop_length=HOP, units="frames")
     return MusicAnalysis(
         duration=duration,
@@ -80,15 +84,16 @@ def quiet_regions(music: MusicAnalysis, motion: MotionAnalysis, min_len: float =
     if len(grid) < 2:
         return []
     if music.silent:
-        quiet = np.ones(len(grid), bool)
-    else:
-        # Average power (not dB) over ~1 s, then compare with the song's loud parts.
-        power = np.interp(grid, music.rms_times, 10 ** (music.rms_db / 10))
-        db = 10 * np.log10(uniform_filter1d(power, 10) + 1e-10)
-        quiet = db < max(-50.0, float(np.percentile(db, 90)) - 24.0)
+        # No music at all: one continuous generated track for the whole video (brief pauses in
+        # the dancing shouldn't make the music stop and start).
+        return [Section(0.0, duration, "quiet")]
+    # Average power (not dB) over ~1 s, then compare with the song's loud parts.
+    power = np.interp(grid, music.rms_times, 10 ** (music.rms_db / 10))
+    db = 10 * np.log10(uniform_filter1d(power, 10) + 1e-10)
+    quiet = db < max(-50.0, float(np.percentile(db, 90)) - 24.0)
     speed = uniform_filter1d(np.interp(grid, motion.times, motion.speed), 10)
     moving = speed > max(0.3, 0.3 * float(np.percentile(motion.speed, 75)))
-    regions = mask_to_regions(grid, quiet & moving, min_len=min_len, merge_gap=0.6)
+    regions = mask_to_regions(grid, quiet & moving, min_len=min_len, merge_gap=2.0)
     for r in regions:
         r.start, r.end = max(0.0, r.start), min(duration, r.end)
         r.label = "quiet"
@@ -100,37 +105,146 @@ def choose_tempo(music: MusicAnalysis, motion: MotionAnalysis) -> tuple[float, s
     if music.tempo:
         return music.tempo, "music"
     try:
-        tempo, _ = librosa.beat.beat_track(onset_envelope=motion.hit_envelope, sr=motion.fps, hop_length=1)
+        # Movement has rhythm at several levels (steps, arm hits, phrases); restrict the estimate to
+        # a normal dance-music range so we don't prompt for a 180 BPM ballroom beat.
+        tempo, _ = librosa.beat.beat_track(
+            onset_envelope=motion.hit_envelope, sr=motion.fps, hop_length=1, prior=scipy.stats.uniform(85, 55)
+        )
         tempo = float(np.atleast_1d(tempo)[0])
-        if 60 <= tempo <= 200:
+        if 85 <= tempo <= 140:
             return tempo, "dance"
     except Exception:
         pass
     return 120.0, "default"
 
 
-def beat_grid(music: MusicAnalysis, tempo: float, duration: float, start: float = 0.0) -> np.ndarray:
+def fit_beat_line(beats: np.ndarray) -> tuple[float, float]:
+    """Least-squares line through beat times: returns (period seconds, time of beat 0).
+
+    librosa's tempo value is quantised (e.g. 117.5 when the song is really 119.6 BPM), which
+    drifts by >100 ms over a few bars. Each tracked beat is only off by one analysis frame, so a
+    line through all of them recovers the true period and phase to well under a millisecond.
+    Missed beats are handled by indexing beats by their nearest whole number of periods.
+    """
+    gaps = np.diff(beats)
+    period = float(np.median(gaps))
+    # Number the beats gap by gap (a gap of ~2 periods means a missed beat), so a slightly-off
+    # initial period can't accumulate into an off-by-one index over a long song.
+    idx = np.concatenate([[0], np.cumsum(np.maximum(1, np.round(gaps / period)))])
+    slope, intercept = np.polyfit(idx, beats, 1)
+    return float(slope), float(intercept)
+
+
+def local_beat_line(grid: np.ndarray, start: float, end: float, fallback_bpm: float) -> tuple[float, float]:
+    """(period, phase) of the beat grid around [start, end]; phase is within one period."""
+    period = 60.0 / fallback_bpm
+    near = grid[(grid >= start - 2 * period) & (grid <= end + 2 * period)]
+    if len(near) >= 4:
+        period, t0 = fit_beat_line(near)
+    else:
+        t0 = float(near[0]) if len(near) else start
+    return period, t0 % period
+
+
+def beat_grid(music: MusicAnalysis, tempo: float, duration: float, hits: list[Hit] | None = None) -> np.ndarray:
+    """Beat times that generated beats lock onto: the song's beats, or (no music) a grid at
+    `tempo` shifted so that its beats land on as many of the dancer's hits as possible."""
     if len(music.beats) >= 4:
         return music.beats
-    return np.arange(start, duration, 60.0 / tempo)
+    period = 60.0 / tempo
+    phase = 0.0
+    if hits:
+        t = np.array([h.time for h in hits])
+        w = np.array([h.strength for h in hits])
+        phases = np.linspace(0, period, 48, endpoint=False)
+        dist = (t[None, :] - phases[:, None]) % period
+        dist = np.minimum(dist, period - dist)
+        phase = float(phases[np.argmax((w * np.exp(-((dist / 0.04) ** 2) / 2)).sum(axis=1))])
+    return np.arange(phase, duration + period, period)
 
 
-def fit_loop_to_tempo(loop: np.ndarray, sr: int, target_bpm: float) -> tuple[np.ndarray, float]:
-    """Time-stretch a generated beat to `target_bpm` and find its first beat.
+@dataclass
+class LoopFit:
+    audio: np.ndarray  # (n, 2), stretched to the target tempo when possible
+    phase: float  # offset of the loop's beats within one beat period, seconds
+    measured_bpm: float | None  # tempo the generated loop actually had
+    matched: bool  # True if it now plays at the target tempo
 
-    `loop` is (n, 2). Returns (stretched loop, time of its first beat in seconds).
-    """
+
+def fit_loop_to_tempo(loop: np.ndarray, sr: int, target_bpm: float) -> LoopFit:
+    """Time-stretch a generated beat to `target_bpm` and measure where its beats fall."""
     mono = librosa.resample(loop.mean(axis=1), orig_sr=sr, target_sr=ANALYSIS_SR)
     env = librosa.onset.onset_strength(y=mono, sr=ANALYSIS_SR, hop_length=HOP)
-    tempo, beats = librosa.beat.beat_track(onset_envelope=env, sr=ANALYSIS_SR, hop_length=HOP, units="time")
-    tempo = float(np.atleast_1d(tempo)[0])
-    if tempo <= 0 or len(beats) == 0:
-        return loop, 0.0
-    # Generated tempo may be reported at half/double time; pick the reading closest to the target.
+    try:
+        # Look for a tempo near the target (prompted tempo), counting half/double-time readings.
+        tempo, beats = librosa.beat.beat_track(
+            onset_envelope=env, sr=ANALYSIS_SR, hop_length=HOP, units="time",
+            prior=scipy.stats.uniform(target_bpm * 0.7, target_bpm * 0.6),
+        )
+        tempo = float(np.atleast_1d(tempo)[0])
+        if len(beats) >= 4:
+            # librosa's tempo is quantised (~1-2%), which drifts ~100 ms within a few bars;
+            # a line through the tracked beats gives the loop's real tempo.
+            tempo = 60.0 / fit_beat_line(np.asarray(beats, dtype=float))[0]
+    except Exception:
+        tempo = 0.0
+    if tempo <= 0:
+        return LoopFit(loop, 0.0, None, False)
     loop_bpm = min((tempo, tempo * 2, tempo / 2), key=lambda t: abs(np.log(target_bpm / t)))
     rate = target_bpm / loop_bpm
-    first_beat = float(beats[0])
-    if 0.8 <= rate <= 1.25 and abs(rate - 1) > 0.005:
-        loop = librosa.effects.time_stretch(np.ascontiguousarray(loop.T), rate=rate).T
-        first_beat /= rate
-    return np.ascontiguousarray(loop, dtype=np.float32), first_beat
+    matched = 0.75 <= rate <= 1.33
+    if matched and abs(rate - 1) > 0.005:
+        # Rubber Band (studio-grade stretching): keeps drum transients sharp, unlike a plain phase vocoder.
+        stretched = time_stretch(np.ascontiguousarray(loop.T, dtype=np.float32), sr, float(rate))
+        loop = np.ascontiguousarray(np.asarray(stretched).T, dtype=np.float32)
+        mono = librosa.resample(loop.mean(axis=1), orig_sr=sr, target_sr=ANALYSIS_SR)
+        env = librosa.onset.onset_strength(y=mono, sr=ANALYSIS_SR, hop_length=HOP)
+
+    bpm = target_bpm if matched else loop_bpm
+    mono = librosa.resample(loop.mean(axis=1), orig_sr=sr, target_sr=ANALYSIS_SR)
+    return LoopFit(np.ascontiguousarray(loop, dtype=np.float32), beat_phase(mono, bpm), loop_bpm, matched)
+
+
+def align_to_song(loop: np.ndarray, song: np.ndarray, sr: int, period: float) -> float | None:
+    """How far into `loop` the song segment `song` starts, so their rhythms line up (seconds,
+    within one beat period). Both are (n, 2) at `sr` and already at the same tempo.
+
+    Cross-correlates fine-grained onset envelopes (5.8 ms frames), so the generated groove's
+    kicks and snares land with the song's, even for syncopated beats. None if the song is silent.
+    """
+    hop = 128
+    to_mono = lambda x: librosa.resample(x.mean(axis=1), orig_sr=sr, target_sr=ANALYSIS_SR)
+    song_m, loop_m = to_mono(song), to_mono(loop)
+    if np.sqrt(np.mean(song_m**2)) < 10 ** (-40 / 20):
+        return None
+    e_song = librosa.onset.onset_strength(y=song_m, sr=ANALYSIS_SR, hop_length=hop)
+    e_loop = librosa.onset.onset_strength(y=loop_m, sr=ANALYSIS_SR, hop_length=hop)
+    e_song, e_loop = e_song - e_song.mean(), e_loop - e_loop.mean()
+    frames_per_beat = int(round(period * ANALYSIS_SR / hop))
+    n = min(len(e_song), len(e_loop) - frames_per_beat)
+    if n < 4 * frames_per_beat:
+        return None
+    scores = [float(np.dot(e_song[:n], e_loop[lag : lag + n])) for lag in range(frames_per_beat)]
+    return int(np.argmax(scores)) * hop / ANALYSIS_SR
+
+
+def kick_envelope(mono: np.ndarray) -> np.ndarray:
+    """Onset strength in the kick-drum band (< 200 Hz) at ANALYSIS_SR / HOP resolution."""
+    return librosa.onset.onset_strength(y=mono, sr=ANALYSIS_SR, hop_length=HOP, n_mels=16, fmax=200)
+
+
+def beat_phase(mono: np.ndarray, bpm: float) -> float:
+    """Offset (seconds, within one beat period) where the beat lands, judged by the kick drum.
+
+    Busy generated beats (hats, offbeat crashes, claps) pull a full-band estimate off the
+    downbeat, so the kick band is used, with the full band as a fallback for kick-less loops.
+    Circular averaging over the whole loop makes it robust to a missed or extra first beat.
+    """
+    period = 60.0 / bpm
+    env = kick_envelope(mono)
+    full = librosa.onset.onset_strength(y=mono, sr=ANALYSIS_SR, hop_length=HOP)
+    if env.sum() < 0.05 * full.sum():
+        env = full
+    times = librosa.frames_to_time(np.arange(len(env)), sr=ANALYSIS_SR, hop_length=HOP)
+    vec = np.sum(env * np.exp(2j * np.pi * (times % period) / period))
+    return float((np.angle(vec) % (2 * np.pi)) / (2 * np.pi) * period)

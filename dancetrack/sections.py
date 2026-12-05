@@ -75,6 +75,34 @@ def merge_sections(sections: list[Section], gap: float = 0.0) -> list[Section]:
     return merged
 
 
+def subtract_sections(regions: list[Section], cut: list[Section], min_len: float = 1.5) -> list[Section]:
+    """`regions` with the time covered by `cut` removed; leftover pieces shorter than min_len are dropped."""
+    pieces = [Section(r.start, r.end, r.label, r.score) for r in regions]
+    for c in cut:
+        nxt = []
+        for p in pieces:
+            if not p.overlaps(c):
+                nxt.append(p)
+                continue
+            if c.start - p.start >= min_len:
+                nxt.append(Section(p.start, c.start, p.label, p.score))
+            if p.end - c.end >= min_len:
+                nxt.append(Section(c.end, p.end, p.label, p.score))
+        pieces = nxt
+    return [p for p in pieces if p.length >= min_len]
+
+
+def intersect_sections(regions: list[Section], keep: list[Section], min_len: float = 0.0) -> list[Section]:
+    """The parts of `regions` that fall inside `keep`; pieces shorter than min_len are dropped."""
+    out = []
+    for r in regions:
+        for k in keep:
+            start, end = max(r.start, k.start), min(r.end, k.end)
+            if end - start > 0 and end - start >= min_len:
+                out.append(Section(start, end, r.label, r.score))
+    return sorted(out, key=lambda s: s.start)
+
+
 def format_sections(sections: list[Section]) -> str:
     return ", ".join(f"{fmt_time(s.start)}-{fmt_time(s.end)}" for s in sections)
 

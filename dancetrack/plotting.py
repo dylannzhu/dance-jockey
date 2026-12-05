@@ -8,8 +8,8 @@ from matplotlib.patches import Patch
 from matplotlib.lines import Line2D
 
 from .mixer import SfxEvent
-from .sections import Section
-from .theme import SAND, SLATE, TAUPE
+from .sections import Section, intersect_sections
+from .theme import INK, SAND, SLATE, TAUPE
 
 C_GAP = "#F0904A"  # hit with no sound on it yet
 C_COVERED = "#5CC593"  # hit the music already accents
@@ -19,9 +19,16 @@ C_SFX = "#F2557F"
 C_LINE = SAND
 
 
-def timeline_figure(analysis, sections: list[Section] | None = None, events: list[SfxEvent] | None = None) -> Figure:
+def timeline_figure(
+    analysis,
+    sections: list[Section] | None = None,
+    events: list[SfxEvent] | None = None,
+    edit_regions: list[Section] | None = None,
+) -> Figure:
     a = analysis
     sections = a.suggestions if sections is None else sections
+    if edit_regions:
+        sections = intersect_sections(sections, edit_regions, min_len=0.5)
     fig = Figure(figsize=(11, 4.4), dpi=100, layout="constrained", facecolor=SLATE)
     ax_music, ax_dance = fig.subplots(2, 1, sharex=True, height_ratios=[1, 1.4])
 
@@ -58,12 +65,19 @@ def timeline_figure(analysis, sections: list[Section] | None = None, events: lis
         for ax in (ax_music, ax_dance):
             ax.axvspan(s.start, s.end, color=C_SECTION, alpha=0.18, linewidth=0)
 
+    locked = _outside(edit_regions or [], a.duration)
+    for start, end in locked:
+        for ax in (ax_music, ax_dance):
+            ax.axvspan(start, end, color=INK, alpha=0.7, linewidth=0, zorder=5)
+
     legend = [
         Line2D([], [], marker="o", linestyle="", color=C_GAP, label="Hit: gap"),
         Line2D([], [], marker="o", linestyle="", color=C_COVERED, label="Hit: music already accents it"),
         Patch(color=C_SECTION, alpha=0.35, label="Style section"),
         Patch(color=C_QUIET, alpha=0.3, label="Quiet but moving"),
     ]
+    if locked:
+        legend.append(Patch(color=INK, alpha=0.9, label="Not edited"))
     if events:
         legend.append(Line2D([], [], marker="v", linestyle="", color=C_SFX, label="SFX placed"))
     leg = fig.legend(handles=legend, loc="outside lower center", fontsize=8, ncols=len(legend), frameon=False)
@@ -77,3 +91,17 @@ def timeline_figure(analysis, sections: list[Section] | None = None, events: lis
         ax.xaxis.label.set_color(SAND)
         ax.yaxis.label.set_color(SAND)
     return fig
+
+
+def _outside(regions: list[Section], duration: float) -> list[tuple[float, float]]:
+    """Time ranges not covered by `regions` (none when no regions are set)."""
+    if not regions:
+        return []
+    gaps, t = [], 0.0
+    for r in sorted(regions, key=lambda r: r.start):
+        if r.start > t:
+            gaps.append((t, r.start))
+        t = max(t, r.end)
+    if t < duration:
+        gaps.append((t, duration))
+    return gaps

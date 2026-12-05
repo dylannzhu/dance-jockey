@@ -103,8 +103,20 @@ def load_audio(path: str | Path, sr: int = SAMPLE_RATE) -> np.ndarray:
     return np.ascontiguousarray(data, dtype=np.float32)
 
 
-def write_wav(path: str | Path, audio: np.ndarray, sr: int = SAMPLE_RATE) -> Path:
-    sf.write(str(path), np.asarray(audio, dtype=np.float32), sr, subtype="PCM_16")
+def write_wav(path: str | Path, audio: np.ndarray, sr: int = SAMPLE_RATE, bits: int = 16) -> Path:
+    """Write 16- or 24-bit PCM, quantising exactly.
+
+    soundfile reads PCM back as int / 2^(bits-1), but its own float -> PCM conversion scales by
+    2^(bits-1) - 1, which shifts samples by one step on every round trip. Quantising here with
+    the read scale makes load -> save -> load lossless (16-bit audio survives 24-bit exactly).
+    """
+    x = np.asarray(audio, dtype=np.float64)
+    if bits == 24:
+        q = np.clip(np.round(x * 2.0**23), -(2**23), 2**23 - 1).astype(np.int32) * 256  # top 24 bits of int32
+        sf.write(str(path), q, sr, subtype="PCM_24")
+    else:
+        q = np.clip(np.round(x * 32768.0), -32768, 32767).astype(np.int16)
+        sf.write(str(path), q, sr, subtype="PCM_16")
     return Path(path)
 
 
@@ -112,7 +124,7 @@ def mux_video(video: str | Path, audio_wav: str | Path, out_path: str | Path, in
     """Replace the video's soundtrack. Copies H.264 video as-is, re-encodes anything else."""
     out_path = Path(out_path)
     common_in = ["-i", str(video), "-i", str(audio_wav), "-map", "0:v:0", "-map", "1:a:0"]
-    common_out = ["-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out_path)]
+    common_out = ["-c:a", "aac", "-b:a", "320k", "-shortest", "-movflags", "+faststart", str(out_path)]
     reencode = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
 
     if info.video_codec == "h264":

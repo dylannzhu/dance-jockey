@@ -1,8 +1,8 @@
-"""Mixing: trim generated one-shots, place SFX on hits, layer beats, duck the original, limit."""
+"""Mixing: trim generated one-shots, place SFX on hits, layer beats, turn parts of the original down."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 from scipy.ndimage import maximum_filter1d, uniform_filter1d
@@ -24,6 +24,8 @@ class SfxEvent:
     audio: np.ndarray  # (n, 2), transient at sample 0
     gain_db: float
     role: str
+    sound_id: str = ""  # which palette sound this is (the studio can swap or regenerate it)
+    variant: int = 0  # which pitch variant of that sound
 
 
 @dataclass
@@ -36,6 +38,12 @@ class Layer:
     duck_db: float = 0.0  # how far to pull the original track down underneath
     replace: bool = False  # mute the original underneath entirely (inpainted sections)
     label: str = ""
+    stem_db: dict[str, float] | None = None  # per-stem levels underneath (from the auto-mixer); overrides duck_db
+    # How it was made, so the studio can regenerate it: prompt, the span it covers, its loudness target.
+    prompt: str = ""
+    span: tuple[float, float] | None = None
+    level_lufs: float | None = None
+    meta: dict = field(default_factory=dict)
 
 
 def prepare_one_shot(audio: np.ndarray, sr: int = SAMPLE_RATE, max_len: float = 2.0) -> np.ndarray:
@@ -72,6 +80,41 @@ def prepare_one_shot(audio: np.ndarray, sr: int = SAMPLE_RATE, max_len: float = 
     return out / peak * db_to_gain(-1)
 
 
+def one_shot_problem(audio: np.ndarray, role: str, sr: int = SAMPLE_RATE) -> str | None:
+    """Why a generated one-shot won't sound good as a hit, or None if it's fine.
+
+    Catches the two failures that turn a set of hits into noise: a cymbal-like wash (the high
+    frequencies keep ringing long after the hit) and harshness (most of what the ear hears is
+    above 5 kHz). Finger snaps and ticks are allowed to be bright; big hits aren't.
+    """
+    import librosa
+
+    mono = audio.mean(axis=1) if audio.ndim == 2 else audio
+    if mono.size < 2048 or np.abs(mono).max() < 1e-3:
+        return "came back silent"
+    spec = np.abs(librosa.stft(mono, n_fft=2048, hop_length=256)) ** 2
+    freqs = librosa.fft_frequencies(sr=sr, n_fft=2048)
+    high = spec[freqs > 5000].sum(axis=0)
+    peak = int(high.argmax())
+    quiet = np.flatnonzero(high[peak:] < high[peak] * 1e-3)
+    ring = (quiet[0] if quiet.size else len(high) - peak) * 256 / sr
+    weighted = spec * librosa.db_to_power(librosa.A_weighting(freqs))[:, None]
+    bright = weighted[freqs > 5000].sum() / (weighted.sum() + 1e-12)
+    if role in ("impact", "accent") and ring > 0.45:
+        return f"cymbal-like wash (high frequencies ring for {ring:.1f} s after the hit)"
+    if bright > (0.7 if role == "tick" else 0.35):
+        return f"harsh ({bright:.0%} of what you hear is above 5 kHz)"
+    return None
+
+
+def attack_time(audio: np.ndarray, sr: int = SAMPLE_RATE) -> float:
+    """Seconds from the start of a one-shot until it first reaches half its peak level."""
+    level = np.abs(audio).max(axis=1)
+    if level.size == 0 or level.max() <= 0:
+        return 0.0
+    return float(np.argmax(level >= 0.5 * level.max())) / sr
+
+
 def _fade_shape(n: int, fade_in: int, fade_out: int) -> np.ndarray:
     shape = np.ones(n, np.float32)
     fade_in, fade_out = min(fade_in, n // 2), min(fade_out, n // 2)
@@ -88,10 +131,27 @@ def render_mix(
     layers: list[Layer],
     sr: int = SAMPLE_RATE,
     sfx_duck_db: float = 4.0,
-) -> np.ndarray:
+    stems: dict[str, np.ndarray] | None = None,
+    protect: tuple[str, ...] = ("vocals",),
+    track_db: dict[str, float] | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Mix generated audio over the original. Returns (mix, generated-only bus); no limiting.
+
+    With `stems` (the original split by Demucs), each part of the song gets its own level curve
+    and the mix is `base + sum(stem * (gain - 1))`: only the change is added, so wherever every
+    gain is 1 the original comes through bit-for-bit. Parts in `protect` are never ducked under
+    sound effects. Without stems the whole song is ducked as one.
+
+    `track_db` sets a fixed level per part of the original ("mix" when there are no stems), on top
+    of the ducking: the studio's track faders. Below -90 dB a part is muted.
+    """
     n = len(base)
-    base_gain = np.ones(n, np.float32)
+    names = list(stems) if stems else ["mix"]
+    gains = {k: np.ones(n, np.float32) for k in names}
     bus = np.zeros_like(base, dtype=np.float32)
+
+    def duck(k: str, a: int, curve: np.ndarray) -> None:
+        gains[k][a : a + len(curve)] = np.minimum(gains[k][a : a + len(curve)], curve)
 
     for layer in layers:
         start = int(round(layer.start * sr))
@@ -103,10 +163,15 @@ def render_mix(
             continue
         shape = _fade_shape(len(audio), int(layer.fade_in * sr), int(layer.fade_out * sr))
         bus[start : start + len(audio)] += audio * shape[:, None]
-        target = 0.0 if layer.replace else db_to_gain(-abs(layer.duck_db))
-        if target < 1.0:
-            duck = 1.0 - (1.0 - target) * shape
-            base_gain[start : start + len(audio)] = np.minimum(base_gain[start : start + len(audio)], duck)
+        for k in names:
+            if stems and layer.stem_db is not None:
+                target = db_to_gain(layer.stem_db.get(k, 0.0)) if layer.stem_db.get(k, 0.0) > -90 else 0.0
+            elif layer.replace:
+                target = 0.0
+            else:
+                target = db_to_gain(-abs(layer.duck_db))
+            if target != 1.0:
+                duck(k, start, 1.0 - (1.0 - target) * shape)
 
     pre, post = int(0.01 * sr), int(0.15 * sr)
     duck_shape = 1.0 - (1.0 - db_to_gain(-sfx_duck_db)) * _fade_shape(pre + post, pre, int(0.1 * sr))
@@ -118,9 +183,44 @@ def render_mix(
         bus[start : start + len(audio)] += audio
         if sfx_duck_db > 0:
             a, b = max(0, start - pre), min(n, start + post)
-            base_gain[a:b] = np.minimum(base_gain[a:b], duck_shape[a - (start - pre) : b - (start - pre)])
+            for k in names:
+                if not (stems and k in protect):
+                    duck(k, a, duck_shape[a - (start - pre) : b - (start - pre)])
 
-    return limit(base * base_gain[:, None] + bus, sr=sr)
+    for k, db in (track_db or {}).items():
+        if k in gains and db != 0.0:
+            gains[k] *= np.float32(0.0 if db <= -90 else db_to_gain(db))
+
+    if not stems:
+        return (base * gains["mix"][:, None] + bus).astype(np.float32), bus
+    mix = (base + bus).astype(np.float32)
+    for k in names:
+        changed = gains[k] != 1.0
+        if changed.any():
+            idx = np.flatnonzero(changed)
+            a, b = idx[0], idx[-1] + 1
+            mix[a:b] += stems[k][a:b] * (gains[k][a:b] - 1.0)[:, None]
+    return mix, bus
+
+
+def restrict_to_regions(
+    edited: np.ndarray, original: np.ndarray, regions: list[tuple[float, float]], sr: int = SAMPLE_RATE,
+    ramp: float = 0.05,
+) -> np.ndarray:
+    """Keep `edited` only inside `regions` and the untouched `original` everywhere else.
+
+    Each region fades from the original into the edit over `ramp` seconds just inside its
+    edges, so there's no click and not a single sample outside the region changes.
+    """
+    n = min(len(edited), len(original))
+    weight = np.zeros(n, np.float32)
+    for start, end in regions:
+        a, b = max(0, int(round(start * sr))), min(n, int(round(end * sr)))
+        if b > a:
+            r = int(ramp * sr)
+            weight[a:b] = np.maximum(weight[a:b], _fade_shape(b - a, r, r))
+    w = weight[:, None]
+    return (original[:n] * (1.0 - w) + edited[:n] * w).astype(np.float32)
 
 
 def limit(x: np.ndarray, ceiling: float = 0.97, sr: int = SAMPLE_RATE) -> np.ndarray:

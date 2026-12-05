@@ -40,6 +40,9 @@ class LedgerEntry:
 class Backend:
     name: str = "backend"
     ledger: list[LedgerEntry] = field(default_factory=list)
+    # Generated sounds vary by seed, so one that fails the sound check is worth re-rolling.
+    # (A plain class attribute, not a dataclass field.)
+    reroll_failed_sounds = True
 
     @property
     def credits_used(self) -> int:
@@ -81,6 +84,8 @@ class StabilityBackend(Backend):
 
 class OfflineBackend(Backend):
     """Synthesised drums: no network, no credits. Good for testing the pipeline."""
+
+    reroll_failed_sounds = False  # a synthesised drum sounds the same whatever the seed
 
     def __init__(self):
         super().__init__(name="Offline demo sounds")

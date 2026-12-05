@@ -7,17 +7,48 @@ and core move, and find peaks in their deceleration.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import os
+import sys
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 import cv2
-import mediapipe as mp
 import numpy as np
-from mediapipe.tasks.python import BaseOptions, vision
-from scipy.ndimage import gaussian_filter1d
+
+
+@contextlib.contextmanager
+def _native_logs_silenced() -> Iterator[None]:
+    """Hide MediaPipe/LiteRT's native log spam (e.g. "Sparsity tensors may not yet be
+    fully supported"), which ignores GLOG_minloglevel and TF_CPP_MIN_LOG_LEVEL.
+
+    Redirects file descriptor 2 to the null device for the duration. Set
+    DANCETRACK_NATIVE_LOGS=1 to see the logs again when debugging.
+    """
+    if os.getenv("DANCETRACK_NATIVE_LOGS") == "1":
+        yield
+        return
+    sys.stderr.flush()
+    saved = os.dup(2)
+    devnull = os.open(os.devnull, os.O_WRONLY)
+    os.dup2(devnull, 2)
+    try:
+        yield
+    finally:
+        sys.stderr.flush()
+        os.dup2(saved, 2)
+        os.close(saved)
+        os.close(devnull)
+
+
+with _native_logs_silenced():
+    import mediapipe as mp
+    from mediapipe.tasks.python import BaseOptions, vision
+
+from scipy.ndimage import gaussian_filter1d, median_filter
 from scipy.signal import find_peaks, savgol_filter
 
 from .config import CACHE_DIR, MAX_ANALYSIS_FPS, MODELS_DIR, POSE_MAX_SIDE, POSE_MODEL, POSE_MODEL_URL
@@ -69,6 +100,8 @@ class MotionAnalysis:
     hit_envelope: np.ndarray  # deceleration envelope the hits are picked from
     detected_ratio: float  # share of frames with a pose
     hits: list[Hit] = field(default_factory=list)
+    track_cuts: list[float] = field(default_factory=list)  # times the tracker switched person
+    pos: np.ndarray | None = None  # (frames, 33, 2) smoothed joint positions, torso-length units
 
     @property
     def duration(self) -> float:
@@ -122,7 +155,8 @@ def extract_landmarks(
         running_mode=vision.RunningMode.VIDEO,
         num_poses=1,
     )
-    landmarker = vision.PoseLandmarker.create_from_options(options)
+    with _native_logs_silenced():
+        landmarker = vision.PoseLandmarker.create_from_options(options)
     coords: list[np.ndarray] = []
     vis: list[np.ndarray] = []
     idx = 0
@@ -151,7 +185,8 @@ def extract_landmarks(
                     progress(min(idx / total, 1.0), "Tracking the dancer")
             idx += 1
     finally:
-        landmarker.close()
+        with _native_logs_silenced():
+            landmarker.close()
         cap.release()
 
     coords_arr = np.asarray(coords, dtype=float).reshape(-1, 33, 2)
@@ -183,6 +218,48 @@ def _odd(n: float) -> int:
     return n if n % 2 else n + 1
 
 
+def _torso_lengths(coords: np.ndarray) -> np.ndarray:
+    mid_sh = (coords[:, L_SHOULDER] + coords[:, R_SHOULDER]) / 2
+    mid_hip = (coords[:, L_HIP] + coords[:, R_HIP]) / 2
+    return np.linalg.norm(mid_sh - mid_hip, axis=1)
+
+
+def find_track_cuts(coords: np.ndarray, torso_len: float) -> list[int]:
+    """Frames where the tracker jumped to a different person.
+
+    With several people in frame, MediaPipe sometimes switches dancers between frames. No dancer's
+    hips move ~0.6 torso lengths in a single frame (roughly 9 m/s), so a jump like that is a switch.
+    """
+    idx = np.nonzero(~np.isnan(coords[:, 0, 0]))[0]
+    if len(idx) < 2:
+        return []
+    hips = (coords[idx, L_HIP] + coords[idx, R_HIP]) / 2
+    jumps = np.linalg.norm(np.diff(hips, axis=0), axis=1)
+    allowed = (0.6 + 0.15 * (np.diff(idx) - 1)) * torso_len  # a little more slack across dropped frames
+    return [int(i) for i in idx[1:][jumps > allowed]]
+
+
+def _segment_positions(seg: np.ndarray, fps: float) -> np.ndarray | None:
+    """Clean one continuous track: fill gaps, drop single-frame joint glitches, normalise, smooth."""
+    if np.isnan(seg[:, 0, 0]).all():
+        return None
+    torso = float(np.nanmedian(_torso_lengths(seg)))
+    if not np.isfinite(torso) or torso < 1e-3:
+        return None
+    pos = _fill_gaps(seg) / torso
+    if len(pos) >= 5:
+        # A joint that's far from the median of its neighbours for a frame or two is a glitch;
+        # a real fast movement is monotonic, so the median follows it.
+        glitch = np.linalg.norm(pos - median_filter(pos, size=(5, 1, 1), mode="nearest"), axis=2) > 0.5
+        if glitch.any():
+            pos[glitch] = np.nan
+            pos = _fill_gaps(pos)
+    win = _odd(0.15 * fps)
+    if len(pos) > win:
+        pos = savgol_filter(pos, win, 2, axis=0)
+    return pos
+
+
 def compute_motion(coords: np.ndarray, vis: np.ndarray, fps: float, sensitivity: float = 0.5) -> MotionAnalysis:
     T = coords.shape[0]
     detected = ~np.isnan(coords[:, 0, 0])
@@ -190,22 +267,26 @@ def compute_motion(coords: np.ndarray, vis: np.ndarray, fps: float, sensitivity:
         raise NoDancerError(
             "Couldn't find a dancer in enough of the video. Use a clip where one full body is clearly visible."
         )
-
-    pos = _fill_gaps(coords)
-    mid_sh = (pos[:, L_SHOULDER] + pos[:, R_SHOULDER]) / 2
-    mid_hip = (pos[:, L_HIP] + pos[:, R_HIP]) / 2
-    torso_len = float(np.median(np.linalg.norm((mid_sh - mid_hip)[detected], axis=1)))
+    torso_len = float(np.median(_torso_lengths(coords[detected])))
     if not np.isfinite(torso_len) or torso_len < 1e-3:
         raise NoDancerError("Pose tracking failed: couldn't measure the dancer's body.")
 
-    # Scale-invariant positions (torso lengths), lightly smoothed to remove tracking jitter.
-    pos = pos / torso_len
-    win = _odd(0.15 * fps)
-    if T > win:
-        pos = savgol_filter(pos, win, 2, axis=0)
-
-    vel = np.gradient(pos, axis=0) * fps
-    joint_speed = np.linalg.norm(vel, axis=2)  # (T, 33)
+    # Split the track wherever it jumps to another person, and process each stretch on its own,
+    # so the jump never shows up as (impossibly fast) movement.
+    cuts = find_track_cuts(coords, torso_len)
+    bounds = [0, *cuts, T]
+    pos = np.full((T, 33, 2), np.nan)
+    joint_speed = np.full((T, 33), np.nan)
+    min_len = max(3, int(0.3 * fps))
+    for a, b in zip(bounds[:-1], bounds[1:]):
+        seg = _segment_positions(coords[a:b], fps)
+        if seg is None:
+            continue
+        pos[a:b] = seg
+        if b - a >= min_len:  # very short stretches are tracking noise; their speed is interpolated
+            joint_speed[a:b] = np.linalg.norm(np.gradient(seg, axis=0) * fps, axis=2)
+    pos = _fill_gaps(pos)
+    joint_speed = _fill_gaps(joint_speed)  # (T, 33), torso-lengths per second
     group_speed = {name: joint_speed[:, idx].mean(axis=1) for name, idx in GROUPS.items()}
     speed = 0.4 * group_speed["arms"] + 0.35 * group_speed["legs"] + 0.25 * group_speed["body"]
 
@@ -241,8 +322,10 @@ def compute_motion(coords: np.ndarray, vis: np.ndarray, fps: float, sensitivity:
         hip_height=hip_height,
         hit_envelope=envelope,
         detected_ratio=float(detected.mean()),
+        pos=pos,
     )
-    motion.hits = detect_hits(envelope, dominant, smooth_speed, fps, sensitivity)
+    motion.hits = detect_hits(envelope, dominant, smooth_speed, fps, sensitivity, cuts=cuts, detected=detected)
+    motion.track_cuts = [c / fps for c in cuts]
     return motion
 
 
@@ -252,13 +335,25 @@ def detect_hits(
     group_speed: dict[str, np.ndarray],
     fps: float,
     sensitivity: float = 0.5,
+    cuts: list[int] | None = None,
+    detected: np.ndarray | None = None,
 ) -> list[Hit]:
     """Pick hits from the deceleration envelope. Higher sensitivity finds more, softer hits."""
     if envelope.size == 0 or envelope.max() <= 0:
         return []
     sensitivity = float(np.clip(sensitivity, 0.0, 1.0))
-    height = max(np.percentile(envelope, 95 - 35 * sensitivity), 0.12 * envelope.max())
+    height = max(np.percentile(envelope, 95 - 35 * sensitivity), 0.12 * np.percentile(envelope, 99.5))
     peaks, _ = find_peaks(envelope, height=height, distance=max(1, int(0.18 * fps)), prominence=0.3 * height)
+    if cuts:
+        # Speed can change abruptly where the tracker switches person; that's not a hit.
+        guard = max(1, int(0.2 * fps))
+        cut_arr = np.asarray(cuts)
+        peaks = np.array([p for p in peaks if np.min(np.abs(cut_arr - p)) > guard], dtype=int)
+    if detected is not None:
+        # Only trust hits backed by real tracking: if the pose was missing just before the stop,
+        # the motion there was interpolated and the "hit" is a tracking artefact.
+        before, after = int(0.3 * fps), int(0.1 * fps)
+        peaks = np.array([p for p in peaks if detected[max(0, p - before) : p + after + 1].all()], dtype=int)
     if len(peaks) == 0:
         return []
 

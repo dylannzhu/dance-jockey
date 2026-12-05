@@ -9,3 +9,9 @@ imageio-ffmpeg
 matplotlib
 requests
 python-dotenv
+demucs>=4.0
+torch
+pedalboard>=0.9
+pyloudnorm
+anthropic>=2.17
+transformers>=5.26
