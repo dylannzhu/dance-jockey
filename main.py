@@ -139,6 +139,8 @@ def on_generate(analysis, video, sensitivity, style_pick, extra, *gen_args, prog
         result = generate(analysis, settings, progress=lambda f, d: progress(f, desc=d))
     except (StableAudioError, MediaError) as e:
         raise gr.Error(str(e)) from None
+    for warning in result.warnings:  # e.g. Stability AI refused the song for inpainting
+        gr.Warning(warning.replace("**", ""), duration=None)  # stays up until closed
     fig = timeline_figure(analysis, settings.sections, result.events, edit_regions=settings.edit_regions)
     generated = str(result.generated_path) if result.generated_path else None
     session = studio.create_session(result.studio)

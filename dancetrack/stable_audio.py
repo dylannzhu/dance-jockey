@@ -32,16 +32,42 @@ _ERROR_HINTS = {
     401: "The Stability API key was rejected. Check STABILITY_API_KEY in .env.",
     402: "The Stability account is out of credits. Switch to offline demo sounds or top up.",
     403: "The prompt was flagged by content moderation. Try rewording it.",
-    422: "Stability rejected the request (copyrighted audio is refused for inpaint/audio-to-audio).",
+    422: "Stability rejected the request.",
     429: "Rate limited by Stability. Wait a few seconds and try again.",
 }
+COPYRIGHT_REFUSAL = ("Stability AI refused this song: it matched copyrighted music, and Stability only inpaints "
+                     "or transforms music you have the rights to.")
 
 
 class StableAudioError(RuntimeError):
-    def __init__(self, message: str, status: int | None = None, name: str | None = None):
+    def __init__(self, message: str, status: int | None = None, name: str | None = None, copyright: bool = False):
         super().__init__(message)
         self.status = status
         self.name = name
+        self.copyright = copyright  # refused because the audio sent matched copyrighted music
+
+
+# Songs Stability has refused as copyrighted, remembered so they aren't sent again (keyed by content).
+REFUSALS_DIR = CACHE_DIR / "stable_audio" / "refused"
+
+
+def _song_key(path: str | Path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()[:32]
+
+
+def remember_refusal(song: str | Path, message: str) -> None:
+    REFUSALS_DIR.mkdir(parents=True, exist_ok=True)
+    (REFUSALS_DIR / f"{_song_key(song)}.json").write_text(
+        json.dumps({"message": message, "when": time.strftime("%Y-%m-%d %H:%M")}), encoding="utf-8")
+
+
+def refused_before(song: str | Path) -> str | None:
+    """When Stability refused this song as copyrighted before, when that was; else None."""
+    try:
+        path = REFUSALS_DIR / f"{_song_key(song)}.json"
+        return json.loads(path.read_text(encoding="utf-8")).get("when", "before") if path.exists() else None
+    except (OSError, ValueError):
+        return None
 
 
 @dataclass
@@ -230,5 +256,7 @@ def _error_from(resp: requests.Response) -> StableAudioError:
     body = _json(resp)
     name = body.get("name")
     details = "; ".join(str(e) for e in body.get("errors", [])) or resp.text[:300]
-    hint = _ERROR_HINTS.get(resp.status_code, "Stable Audio request failed.")
-    return StableAudioError(f"{hint} (HTTP {resp.status_code}{', ' + name if name else ''}: {details})", resp.status_code, name)
+    copyrighted = "copyright" in f"{name or ''} {details}".lower()
+    hint = COPYRIGHT_REFUSAL if copyrighted else _ERROR_HINTS.get(resp.status_code, "Stable Audio request failed.")
+    return StableAudioError(f"{hint} (HTTP {resp.status_code}{', ' + name if name else ''}: {details})",
+                            resp.status_code, name, copyright=copyrighted)

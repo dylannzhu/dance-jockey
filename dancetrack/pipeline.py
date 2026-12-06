@@ -47,7 +47,7 @@ from .sections import (
 from .prompt_writer import MAX_SOUNDS, PromptPlan, write_prompts
 from .prompt_formula import tidy_free_text
 from .stems import STEMS, separate
-from .stable_audio import MAX_SECONDS, MIN_INPUT_SECONDS, StableAudioError
+from .stable_audio import MAX_SECONDS, MIN_INPUT_SECONDS, StableAudioError, refused_before, remember_refusal
 from .style_detect import StyleGuess, detect_section_styles, detect_style
 from .styles import PRESETS, ROLES, SOUND_WEIGHTS, get_style
 
@@ -289,6 +289,7 @@ class GenerateResult:
     mixes: list[SectionMix] = field(default_factory=list)
     master_info: MasterInfo | None = None
     studio: "StudioSeed | None" = None  # everything the studio needs to edit this result clip by clip
+    warnings: list[str] = field(default_factory=list)  # things the user should know first (e.g. a refused song)
 
 
 @dataclass
@@ -470,6 +471,12 @@ def generate(
     mixes: list[SectionMix] = []
     manual = settings.stem_levels_db if settings.stem_mode == "manual" else None
     inpaint_ok = settings.inpaint
+    warnings: list[str] = []
+    if inpaint_ok and not analysis.music.silent and plan.sections:
+        when = refused_before(analysis.audio_path)
+        if when:  # refused as copyrighted before: don't upload it again, say so straight away
+            inpaint_ok = False
+            warnings.append(refusal_warning(when))
     # Sections danced in the same style play one generation (one prompt, long enough for the longest
     # of them), so they share one kit and a style that comes back costs nothing more.
     style_of = [section_styles[i].name if i < len(section_styles) else style.name for i in range(len(plan.sections))]
@@ -505,7 +512,11 @@ def generate(
                 continue
             except (StableAudioError, BackendUnsupported) as e:
                 inpaint_ok = False
-                say(f"Inpainting skipped ({e}). Layering generated beats instead.")
+                if getattr(e, "copyright", False):
+                    remember_refusal(analysis.audio_path, str(e))
+                    warnings.append(refusal_warning())
+                else:
+                    say(f"Inpainting skipped ({e}). Using separately generated music instead.")
         if settings.section_beat or settings.inpaint:
             sec_style = style_of[idx]
             beat_prompt, longest = shared[sec_style]
@@ -583,11 +594,12 @@ def generate(
                 "; beats come in on the one and hand back at the end of a bar, with level matched to the song")
              + _fit_note(layers))
     report = _report(backend, plan, events, layers, notes, mixes, info, settings, stems is not None, base, whole, prompts,
-                     blend)
+                     blend, warnings)
     sound_info = {sp.id: {"prompt": sp.prompt, "weight": sp.weight, "used_for": sp.used_for} for sp in sounds}
     seed_ = StudioSeed(analysis, settings, base, stems, events, layers, palette, sound_info, ref_lufs,
                        list(plan.regions), whole, video_out, tone)
-    return GenerateResult(video_out, audio_out, report, events, layers, backend.ledger, generated_out, mixes, info, seed_)
+    return GenerateResult(video_out, audio_out, report, events, layers, backend.ledger, generated_out, mixes, info, seed_,
+                          warnings)
 
 
 def _fit_length(audio: np.ndarray, n: int) -> np.ndarray:
@@ -844,12 +856,14 @@ def _report(
     mixes: list[SectionMix] | None = None, info: MasterInfo | None = None, settings: GenerateSettings | None = None,
     separated: bool = False, base: np.ndarray | None = None, whole: bool = True, prompts: PromptPlan | None = None,
     blend: str = "",
+    warnings: list[str] | None = None,
 ) -> str:
     by_role = {r: sum(e.role == r for e in events) for r in ROLES}
     role_text = ", ".join(f"{n} {r}" for r, n in by_role.items() if n) or "none"
     new_calls = [e for e in backend.ledger if not e.cached]
     lines = [
         "### Result",
+        *[line for w in (warnings or []) for line in (f"> **Warning:** {w}", "")],
         f"- **Sound source:** {backend.name}",
         f"- **Edited parts:** {format_sections(plan.regions)}",
         f"- **Sound effects:** {len(events)} ({role_text}) on the strongest of {plan.candidates} candidate moves"
@@ -907,6 +921,15 @@ def _report(
     return "\n".join(lines)
 
 
+def refusal_warning(when: str | None = None) -> str:
+    """What to tell the user when Stability refuses a song as copyrighted (now, or `when` before)."""
+    said = f"Stability AI refused this song on {when}" if when else "Stability AI refused to inpaint this song"
+    return (f"**{said}:** it matched copyrighted music, and Stability only rewrites music you have the rights "
+            "to." + (" It wasn't sent again." if when else "")
+            + " The style sections use separately generated music instead. For inpainting, use a royalty-free "
+            "track, your own, or one made with Stable Audio.")
+
+
 def hits_table(analysis: Analysis) -> list[list]:
     return [
         [fmt_time(h.time), round(h.strength, 2), h.body_part, "music hits here" if h.covered else "gap", "yes" if h.on_beat else ""]
@@ -932,6 +955,10 @@ def summary_markdown(analysis: Analysis, settings: GenerateSettings) -> str:
         f"**Generating with the current settings:** about {plan.api_calls} Stable Audio calls "
         f"(~{plan.api_calls * 8} credits, ${plan.api_calls * 0.08:.2f}; repeats come from the cache for free)",
     ]
+    if settings.inpaint and plan.sections and not a.music.silent:
+        when = refused_before(a.audio_path)
+        if when:
+            lines.insert(0, f"**Warning: inpainting won't work with this song.** {refusal_warning(when)}")
     guess = getattr(a, "style", None)
     if guess is not None:
         why = ", ".join(guess.reasons) if guess.reasons else ""

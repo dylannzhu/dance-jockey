@@ -244,7 +244,11 @@ one-shot, clean attack, dry, very fast decay, clean, punchy studio sound
    Music"*), and the style's drums drop in on top of it where the style is danced.
 4. **Inpainting (optional).** Regenerates the section *inside the song itself* in the new style.
    Stability refuses copyrighted audio (HTTP 422), so this only works with royalty-free or your own
-   tracks. If it's refused, the app falls back to layering a beat.
+   tracks. If it's refused, the app falls back to separately generated music and says so in a
+   warning at the top of the report. The refusal is remembered for that song (by its content, in
+   `cache/stable_audio/refused/`), so it isn't uploaded again, and the estimate shown before
+   generating warns that inpainting won't work with it. Refused requests cost no credits. Being
+   accepted isn't a rights check: you still need the rights to the song.
 
 Every request is cached in `cache/stable_audio/`, keyed by its exact parameters. Re-running with the same
 settings and seed is free; change the **Seed** to get new sounds. Each new generation is 8 credits
