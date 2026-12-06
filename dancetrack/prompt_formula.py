@@ -58,7 +58,10 @@ def positive(text: str) -> str:
 
 
 def _article(phrase: str) -> str:
-    return "an" if phrase[:1].lower() in "aeiou" else "a"
+    low = phrase.lower()
+    if low.startswith(("uk", "uni", "use", "eu", "one")):  # said "you-", "yoo-", "wun": "a UK garage influence"
+        return "a"
+    return "an" if low[:1] in "aeiou" else "a"
 
 
 def _words(text: str) -> set[str]:
@@ -109,11 +112,11 @@ def compose(p: PromptParts) -> str:
         if influence and not same_genre(influence, genre):
             what += f" with {_article(influence)} {influence} influence"
     parts = [f"TrackType: {track_type}", what, *_dedupe(p.instruments),
-             positive(p.rhythm), positive(p.mood), positive(p.arrangement), positive(p.notes), positive(p.production),
-             f"in {p.key}" if p.key else ""]
+             positive(p.rhythm), positive(p.mood), positive(p.arrangement), positive(p.notes), positive(p.production)]
     text = ", ".join(x.strip() for x in parts if x and x.strip())
-    tempo = f", {p.bpm:.0f} BPM" if p.bpm else ""
-    return text[: MAX_CHARS - len(tempo)].rstrip(", ") + tempo
+    # Key and tempo always survive the length cap: a long description is cut, never the timing or tuning.
+    tail = (f", in {p.key}" if p.key else "") + (f", {p.bpm:.0f} BPM" if p.bpm else "")
+    return text[: MAX_CHARS - len(tail)].rstrip(", ") + tail
 
 
 def tidy_free_text(prompt: str, track_type: str, bpm: float | None = None, key: str | None = None) -> str:

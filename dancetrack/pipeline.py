@@ -235,6 +235,10 @@ class GenerateSettings:
     guide_recording: str = ""  # path of the recorded rhythm
     guide_follow: float = 0.5  # 0 loose .. 1 tight (see rhythm_guide.strength_for)
     prompt_writer: str = "builtin"  # the built-in writer; "auto" would ask Claude when a key is set (unused)
+    # How adventurous the generated audio is: faithful (fits the song and style) | bold (a crossover and
+    # a twist on each sound) | experimental (left-field sources and textures, not shaped to the song).
+    adventure: str = "faithful"
+    intensified: bool = False  # the adventure level's overrides are in (see intensify)
 
 
 @dataclass
@@ -249,7 +253,58 @@ class Plan:
     freezes: list[Section] = field(default_factory=list)  # held freezes in the parts being edited
 
 
+# How far each adventure level oversteps the song (GenerateSettings.adventure). Faithful is the
+# settings as given. Each step adds more sound effects (and more distinct sounds, so dense hits don't
+# repeat one), louder; turns the song further down under the style beats; and edits the song itself
+# on the dance: it cuts out on freezes, and (experimental) drops out for the half-beat before each
+# big hit, so the hit lands with the music slamming back in. Timing is unchanged: every sound is
+# still quantized onto the music, and the drops sit on the grid.
+INTENSITY = {
+    "bold": {"sfx_mode": "all", "sfx_amount": "busy", "sfx_db": 2.0, "section_db": -12.0, "freeze": "cut",
+             "max_sounds": 4, "drops": False},
+    "experimental": {"sfx_mode": "all", "sfx_amount": "max", "sfx_db": 3.0, "section_db": -18.0,
+                     "freeze": "tapestop", "max_sounds": 5, "drops": True},
+}
+TICK_DB = -4.0  # the lightest hits (ticks) sit under the rest, like ghost notes
+
+
+def intensify(settings: GenerateSettings) -> GenerateSettings:
+    """`settings` with its adventure level's overrides (once; faithful leaves them as given)."""
+    lvl = INTENSITY.get(settings.adventure)
+    if lvl is None or settings.intensified:
+        return settings
+    return replace(
+        settings, intensified=True,
+        sfx_mode="all" if settings.sfx_mode != "off" else "off", sfx_amount=lvl["sfx_amount"],
+        sfx_level_db=settings.sfx_level_db + lvl["sfx_db"],
+        base_level_in_section_db=min(settings.base_level_in_section_db, lvl["section_db"]),
+        freeze_cuts=settings.freeze_cuts if settings.freeze_cuts != "off" else lvl["freeze"],
+    )
+
+
+def max_sounds(settings: GenerateSettings) -> int:
+    return INTENSITY.get(settings.adventure, {}).get("max_sounds", MAX_SOUNDS)
+
+
+def drop_spans(accents: list[Accent], tempo: float, regions: list[Section], taken: list[Section]) -> list[Section]:
+    """Experimental: the song drops out for the half-beat before each big hit (an impact), the
+    classic show-edit break, so the hit lands with the music coming back. Not over a freeze."""
+    half = 0.5 * 60.0 / tempo
+    out = []
+    for a in accents:
+        if a.role != "impact":
+            continue
+        span = Section(a.time - half, a.time, "drop")
+        if span.start <= 0 or not any(r.start <= span.start and a.time <= r.end for r in regions):
+            continue
+        if any(f.start < span.end + half and span.start < f.end + half for f in [*taken, *out]):
+            continue
+        out.append(span)
+    return out
+
+
 def plan_generation(analysis: Analysis, settings: GenerateSettings) -> Plan:
+    settings = intensify(settings)
     new = settings.soundtrack == "new"
     regions = edit_regions(analysis, settings)
     sections = intersect_sections(settings.sections, regions, min_len=0.5)
@@ -272,7 +327,7 @@ def plan_generation(analysis: Analysis, settings: GenerateSettings) -> Plan:
 
     accents = select_accents(hits, analysis.tempo, analysis.grid, settings.sfx_amount)
     kinds = {describe_hit(analysis.motion, a.hit.time, a.hit.body_part, a.hit.strength)["move"] for a in accents}
-    sound_estimate = min(MAX_SOUNDS, len(kinds))
+    sound_estimate = min(max_sounds(settings), len(kinds))
     fills: list[Section] = []
     if new:  # the new track's music bed runs through the whole video, bar line to bar line
         fills = snap_to_bars(regions, analysis.bars, regions)
@@ -283,8 +338,11 @@ def plan_generation(analysis: Analysis, settings: GenerateSettings) -> Plan:
         # With no song, the fill is the music bed for the whole video, and the style beats drop in on it.
         fills = sorted(sorted(fills, key=lambda q: q.length, reverse=True)[:MAX_FILLS], key=lambda q: q.start)
     section_calls = len(sections) if (settings.section_beat or settings.inpaint) else 0
+    freezes = freeze_spans(analysis, regions)
+    if INTENSITY.get(settings.adventure, {}).get("drops"):
+        freezes = sorted(freezes + drop_spans(accents, analysis.tempo, regions, freezes), key=lambda f: f.start)
     return Plan(accents, len(hits), sound_estimate, sections, fills, regions, sound_estimate + section_calls + len(fills),
-                freeze_spans(analysis, regions))
+                freezes)
 
 
 def freeze_spans(analysis: Analysis, regions: list[Section]) -> list[Section]:
@@ -409,7 +467,7 @@ def mixdown(
     base: np.ndarray, events: list[SfxEvent], layers: list[Layer], stems: dict[str, np.ndarray] | None,
     regions: list[Section], whole: bool, master_target: str | None, sr: int = SAMPLE_RATE,
     track_db: dict[str, float] | None = None, preview: bool = False,
-    cuts: list[tuple[float, float]] | None = None, cut_style: str = "cut",
+    cuts: list[tuple[float, float]] | None = None, cut_style: str = "cut", dense: bool = False,
 ) -> tuple[np.ndarray, np.ndarray, MasterInfo]:
     """Mix, then master (whole video) or limit and splice into the untouched original (parts only).
 
@@ -418,7 +476,7 @@ def mixdown(
     """
     mix, bus = render_mix(base, events, layers, sr, stems=stems, track_db=track_db, cuts=cuts, cut_style=cut_style)
     if whole and not np.any(base):  # a new track: no mastered song to carry it, so glue it first
-        mix = glue_mix(mix, sr)
+        mix = glue_mix(mix, sr, dense=dense)
         bus = mix.copy()
     spans = [(r.start, r.end) for r in regions]
     if whole and not preview:
@@ -452,6 +510,7 @@ def generate(
 ) -> GenerateResult:
     """Score the dance. If Stability refuses the song as copyrighted part-way through an edit, the
     video gets a new track from the dance instead (the song's timing, none of the song)."""
+    settings = intensify(settings)
     try:
         return _generate(analysis, settings, progress, log)
     except _SongRefused:
@@ -520,6 +579,9 @@ def _generate(
     mode = settings.section_mode if settings.section_mode in ("remix", "switch", "drums") else "remix"
     remix = mode != "drums" and not analysis.music.silent
     context["section_mode"] = mode if remix else "drums"
+    if settings.adventure in ("bold", "experimental"):  # (left out when faithful, so earlier prompts stay cached)
+        context["adventure"] = {"level": settings.adventure, "seed": settings.seed}
+        context["max_sounds"] = max_sounds(settings)
     prompts = write_prompts(context, style, analysis.tempo, settings.seed,
                             prefer_claude=settings.prompt_writer != "builtin", log=log)
     used_ids = {prompts.accent_sound.get(i) for i in range(len(plan.accents))}
@@ -554,6 +616,8 @@ def _generate(
         gain = settings.sfx_level_db + 20 * np.log10(0.6 + 0.4 * acc.hit.strength) + rng.uniform(-0.5, 0.5)
         if acc.hit.covered and not new:
             gain -= 2  # the music already accents this one
+        if acc.role == "tick":
+            gain += TICK_DB
         events.append(SfxEvent(acc.time - lead, audio, gain, SOUND_WEIGHTS[spec.weight]["role"], spec.id, variant))
 
     # 3. Style sections: inpaint the song itself, or layer a generated beat on top.
@@ -679,7 +743,8 @@ def _generate(
     progress(0.92, "Mixing and mastering")
     whole = whole_video(analysis, plan.regions)
     mix, bus, info = mixdown(base, events, layers, stems, plan.regions, whole, settings.master_target, sr,
-                             cuts=freeze_cuts(settings, plan.freezes), cut_style=settings.freeze_cuts)
+                             cuts=freeze_cuts(settings, plan.freezes), cut_style=settings.freeze_cuts,
+                             dense=settings.adventure in INTENSITY)
 
     tag = time.strftime("%H%M%S")
     audio_out = write_wav(analysis.work_dir / f"edited_{tag}.wav", mix, bits=24)
@@ -1072,11 +1137,18 @@ def _report(
         + (f"; {sum(a.snapped for a in plan.accents)} nudged onto the music's grid (beat, half-beat or sixteenth)" if any(a.snapped for a in plan.accents) else ""),
         f"- **Layers:** {', '.join(l.label for l in layers) or 'none'}",
     ]
+    held = [f for f in plan.freezes if f.label != "drop"]
+    drops = [f for f in plan.freezes if f.label == "drop"]
     if settings is not None and freeze_cuts(settings, plan.freezes):
         how = "winds down like a tape stop" if settings.freeze_cuts == "tapestop" else "cuts out"
-        lines.append(f"- **Freezes:** the music {how} on {len(plan.freezes)} "
-                     f"({', '.join(f'{fmt_time(f.start)}-{fmt_time(f.end)}' for f in plan.freezes)}) "
-                     "and comes back, in time, when the dancer moves")
+        if held:
+            lines.append(f"- **Freezes:** the music {how} on {len(held)} "
+                         f"({', '.join(f'{fmt_time(f.start)}-{fmt_time(f.end)}' for f in held)}) "
+                         "and comes back, in time, when the dancer moves")
+        if drops:
+            lines.append(f"- **Drops:** the music {how} for the half-beat before {len(drops)} big "
+                         f"hit{'s' if len(drops) != 1 else ''} ({', '.join(fmt_time(f.end) for f in drops)}) "
+                         "and slams back in on the hit")
     if blend:
         lines.append(f"- **Blending:** {blend}")
     if prompts is not None:
@@ -1308,8 +1380,15 @@ def hits_table(analysis: Analysis) -> list[list]:
 
 
 def _freeze_line(plan: Plan, settings: GenerateSettings) -> str:
-    spans = ", ".join(f"{fmt_time(f.start)}-{fmt_time(f.end)}" for f in plan.freezes)
-    if not plan.freezes:
+    held = [f for f in plan.freezes if f.label != "drop"]
+    drops = len(plan.freezes) - len(held)
+    line = _held_line(held, plan, settings)
+    return line + (f"; and it drops out before {drops} big hit{'s' if drops != 1 else ''}" if drops else "")
+
+
+def _held_line(held: list[Section], plan: Plan, settings: GenerateSettings) -> str:
+    spans = ", ".join(f"{fmt_time(f.start)}-{fmt_time(f.end)}" for f in held)
+    if not held:
         return "**Freezes:** none held long enough (1.5 beats) to stop the music for"
     if freeze_cuts(settings, plan.freezes):
         how = "winds down (tape stop)" if settings.freeze_cuts == "tapestop" else "cuts out"
@@ -1318,6 +1397,7 @@ def _freeze_line(plan: Plan, settings: GenerateSettings) -> str:
 
 
 def summary_markdown(analysis: Analysis, settings: GenerateSettings) -> str:
+    settings = intensify(settings)  # what will actually be done at this adventure level
     a = analysis
     hits = a.hits
     gaps = sum(not h.covered for h in hits)
