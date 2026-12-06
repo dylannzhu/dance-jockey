@@ -24,7 +24,10 @@ from dancetrack.stable_audio import StableAudioError, refused_before
 from dancetrack.styles import PRESETS
 from dancetrack import studio
 from dancetrack.daw_export import export_daw, export_midi
-from dancetrack.theme import HEADER_HTML, css, theme
+from dancetrack.theme import css, theme
+from dancetrack.edit_art import (
+    BRAND_HTML, DISCO_ART, DJ_ART, LAPTOP_HTML, MIXER_ART, SCREEN_STAND, SCREEN_TOP, TARGET_HTML, heading,
+)
 
 HAS_KEY = stability_api_key() is not None
 _UI = Path(__file__).parent / "dancetrack"
@@ -32,6 +35,8 @@ STUDIO_JS = (_UI / "studio_ui.js").read_text(encoding="utf-8")
 STUDIO_CSS = (_UI / "studio_ui.css").read_text(encoding="utf-8")
 LANDING_JS = (_UI / "landing.js").read_text(encoding="utf-8")
 LANDING_CSS = (_UI / "landing.css").read_text(encoding="utf-8")
+EDIT_JS = (_UI / "edit_page.js").read_text(encoding="utf-8")
+EDIT_CSS = (_UI / "edit_page.css").read_text(encoding="utf-8")
 # The landing page plays the Toxic Brotherhood clips behind the welcome card, one after another.
 REEL_DIR = Path(__file__).parent / "presentation"
 REEL = [f"/gradio_api/file={p.resolve().as_posix()}" for p in sorted(REEL_DIR.glob("brhd*.mp4"))]
@@ -251,156 +256,180 @@ def on_daw_export(sid, progress=gr.Progress()):
 
 with gr.Blocks(title="DanceTrack Editor") as demo:
     gr.HTML(LANDING_HTML, js_on_load=LANDING_JS, elem_id="dt-landing-host", padding=False, container=False)
-    gr.HTML(HEADER_HTML, elem_id="header", padding=False, container=False)
+    gr.HTML(BRAND_HTML, js_on_load=EDIT_JS, elem_id="header", padding=False, container=False)
     studio_sid = gr.State(None)
     with gr.Tabs():
-        with gr.Tab("Edit", id="edit"):
+        with gr.Tab("Edit", id="edit", elem_id="dj-edit-tab"):
             analysis_state = gr.State(None)
 
-            with gr.Row():
-                with gr.Column(scale=2):
+            # The stage: the dance on a film-set screen, with the four props that set up the prompt around it.
+            # Each prop wraps the same Gradio input as before; edit_page.js only drives those inputs.
+            with gr.Row(elem_classes="dj-section dj-stage", equal_height=False):
+                with gr.Column(elem_classes="dj-side dj-left", min_width=220, scale=1):
+                    with gr.Column(elem_classes="dj-widget dj-disco"):
+                        gr.HTML(DISCO_ART, padding=False, container=False, elem_classes="dj-art-host")
+                        style_pick = gr.Dropdown(
+                            style_choices(), value="auto", label="Dance style", elem_id="dj-style",
+                            info="Detected by AI from the movement. Wrong style? Change it here: the music follows your choice.",
+                        )
+                    with gr.Column(elem_classes="dj-widget dj-deck"):
+                        gr.HTML(DJ_ART, padding=False, container=False, elem_classes="dj-art-host")
+                        extra = gr.Textbox(
+                            label="Music notes (optional)", elem_id="dj-notes", lines=2,
+                            placeholder="e.g. dark and cinematic, heavy 808s",
+                            info="Added to every Stable Audio prompt. The dance style itself is detected from the video.",
+                        )
+                with gr.Column(elem_classes="dj-screen-col", min_width=320, scale=1):
+                    gr.HTML(SCREEN_TOP, padding=False, container=False)
                     video_in = gr.Video(label="1 · Reference video (the dance is your brief)", sources=["upload"], elem_id="dt-video-in")
-                    extra = gr.Textbox(
-                        label="Music notes (optional)",
-                        placeholder="e.g. dark and cinematic, heavy 808s",
-                        info="Added to every Stable Audio prompt. The dance style itself is detected from the video.",
-                    )
-                    style_pick = gr.Dropdown(
-                        style_choices(), value="auto", label="Dance style",
-                        info="Detected by AI from the movement. Wrong style? Change it here: the music follows your choice.",
-                    )
-                    soundtrack = gr.Radio(
-                        [("Edit my song", "edit"), ("New track from the dance", "new")],
-                        value="edit", label="Soundtrack", elem_id="dt-soundtrack",
-                        info="Edit my song: your song, restyled and accented. New track from the dance: Stable Audio 3 "
-                             "writes an original track on your song's tempo and beats, so every hit still lands; the "
-                             "song itself isn't used (for songs that aren't royalty-free; chosen for you when Stability "
-                             "has flagged one). It covers the whole video.",
-                    )
-                    sensitivity = gr.Slider(0, 1, value=0.5, step=0.05, label="Hit sensitivity",
-                                            info="Higher finds more, softer hits.")
-                with gr.Column(scale=3):
+                    gr.HTML(SCREEN_STAND, padding=False, container=False, elem_classes="dj-stand-host")
+                with gr.Column(elem_classes="dj-side dj-right", min_width=260, scale=1):
+                    with gr.Column(elem_classes="dj-widget dj-mixer"):
+                        gr.HTML(MIXER_ART + TARGET_HTML, padding=False, container=False, elem_classes="dj-art-host")
+                        sensitivity = gr.Slider(0, 1, value=0.5, step=0.05, label="Hit sensitivity", elem_id="dj-sens",
+                                                info="Higher finds more, softer hits.")
+                    with gr.Column(elem_classes="dj-widget-open dj-laptop"):
+                        gr.HTML(LAPTOP_HTML, padding=False, container=False)
+                        with gr.Row(elem_classes="dj-laptop-row"):
+                            edit_box = gr.Textbox(
+                                label="2 · Parts to edit", elem_id="dj-parts",
+                                placeholder="Leave empty to edit the whole video, or e.g. 0:15-0:45, 1:20-1:50",
+                                info="Only these parts of the audio are changed. Everything outside them stays exactly as the original.",
+                                scale=3,
+                            )
+                            whole_btn = gr.Button("Edit whole video", scale=1, elem_id="dj-whole")
+
+            # Scroll down, reel by reel: what the AI read, the rest of the settings, then the result.
+            with gr.Column(elem_classes="dj-section dj-read"):
+                gr.HTML(heading("the read", "What the AI heard and saw: the song, the dance, every hit"),
+                        padding=False, container=False)
+                with gr.Column(elem_classes="dj-card"):
                     timeline = gr.Plot(label="Timeline")
                     summary = gr.Markdown()
 
-            with gr.Row():
-                edit_box = gr.Textbox(
-                    label="2 · Parts to edit",
-                    placeholder="Leave empty to edit the whole video, or e.g. 0:15-0:45, 1:20-1:50",
-                    info="Only these parts of the audio are changed. Everything outside them stays exactly as the original.",
-                    scale=4,
+            with gr.Column(elem_classes="dj-section dj-mix"):
+                gr.HTML(heading("the mix", "Soundtrack, rhythm and how it all sits together"),
+                        padding=False, container=False)
+                soundtrack = gr.Radio(
+                    [("Edit my song", "edit"), ("New track from the dance", "new")],
+                    value="edit", label="Soundtrack", elem_id="dt-soundtrack",
+                    info="Edit my song: your song, restyled and accented. New track from the dance: Stable Audio 3 "
+                         "writes an original track on your song's tempo and beats, so every hit still lands; the "
+                         "song itself isn't used (for songs that aren't royalty-free; chosen for you when Stability "
+                         "has flagged one). It covers the whole video.",
                 )
-                whole_btn = gr.Button("Edit whole video", scale=1)
 
-            with gr.Group():
-                gr.Markdown(
-                    "**3 · Rhythm guide** (Stable Audio 3 audio-to-audio). Give Stable Audio a rough rhythm and the "
-                    "beats it makes hit where the rhythm does: the movement shapes the music directly, not just its "
-                    "description.",
-                    elem_classes="guide-intro",
-                )
-                with gr.Row():
-                    rhythm_guide = gr.Radio(
-                        [("Off: from the prompt only", "off"), ("The dancer's hits", "dancer"),
-                         ("Your recorded rhythm", "recording")],
-                        value="off", label="Beats follow", scale=2,
+                with gr.Group():
+                    gr.Markdown(
+                        "**3 · Rhythm guide** (Stable Audio 3 audio-to-audio). Give Stable Audio a rough rhythm and the "
+                        "beats it makes hit where the rhythm does: the movement shapes the music directly, not just its "
+                        "description.",
+                        elem_classes="guide-intro",
                     )
-                    guide_follow = gr.Slider(
-                        0, 1, value=0.5, step=0.05, label="How tightly", scale=2, interactive=False,
-                        info=follow_info(0.5),
+                    with gr.Row():
+                        rhythm_guide = gr.Radio(
+                            [("Off: from the prompt only", "off"), ("The dancer's hits", "dancer"),
+                             ("Your recorded rhythm", "recording")],
+                            value="off", label="Beats follow", scale=2,
+                        )
+                        guide_follow = gr.Slider(
+                            0, 1, value=0.5, step=0.05, label="How tightly", scale=2, interactive=False,
+                            info=follow_info(0.5),
+                        )
+                    guide_rec = gr.Audio(
+                        sources=["microphone", "upload"], type="filepath", visible=False,
+                        label="Your rhythm: beatbox, clap or tap a bar or two. It's fitted to the song's tempo and looped from the bar line.",
                     )
-                guide_rec = gr.Audio(
-                    sources=["microphone", "upload"], type="filepath", visible=False,
-                    label="Your rhythm: beatbox, clap or tap a bar or two. It's fitted to the song's tempo and looped from the bar line.",
-                )
-                with gr.Row():
-                    guide_btn = gr.Button("Hear the guide (free, no Stable Audio call)", scale=1)
-                    guide_audio = gr.Audio(label="Rhythm guide (what Stable Audio hears)", type="filepath",
-                                           interactive=False, scale=3)
+                    with gr.Row():
+                        guide_btn = gr.Button("Hear the guide (free, no Stable Audio call)", scale=1)
+                        guide_audio = gr.Audio(label="Rhythm guide (what Stable Audio hears)", type="filepath",
+                                               interactive=False, scale=3)
 
-            with gr.Accordion("Generation settings", open=False):
-                with gr.Row():
-                    backend = gr.Radio(
-                        [("Stable Audio 3 API", "stability"), ("Offline demo sounds (no credits)", "offline")],
-                        value="stability" if HAS_KEY else "offline",
-                        label="Sound source",
-                    )
-                    seed = gr.Number(value=1, precision=0, label="Seed",
-                                     info="Change it to re-roll the sounds.")
-                with gr.Row():
-                    sfx_mode = gr.Radio(
-                        [("Fill gaps + sections", "gaps"), ("Every hit", "all"), ("Sections only", "sections"), ("No SFX", "off")],
-                        value="gaps",
-                        label="Accents: which hits get a sound",
-                    )
-                    sfx_amount = gr.Radio(
-                        [("Minimal", "minimal"), ("Balanced", "balanced"), ("Busy", "busy")],
-                        value="balanced",
-                        label="Accent density",
-                        info="Only the strongest moves get one, spaced out so they land. Not every move needs a sound.",
-                    )
-                    sfx_level = gr.Slider(-18, 6, value=-4, step=1, label="Accent level (dB vs the song)")
-                with gr.Row():
-                    section_beat = gr.Checkbox(value=True, label="Generate a style beat for each section")
-                    base_level = gr.Slider(-30, 0, value=-9, step=1, label="Original track inside sections (dB)",
-                                           info="Used when stem separation is off: the whole song goes down by this much.")
-                with gr.Row():
-                    freeze_cuts = gr.Radio(
-                        [("Music plays on", "off"), ("Music cuts out", "cut"), ("Tape stop", "tapestop")],
-                        value="off",
-                        label="When the dancer freezes",
-                        info="The music stops while the dancer holds a freeze and comes back, in time, when they move.",
-                    )
-                with gr.Row():
-                    fill_quiet = gr.Checkbox(value=True, label="Fill quiet parts where the dancer keeps moving")
-                    inpaint = gr.Checkbox(
-                        value=False,
-                        label="Restyle sections by inpainting the song (royalty-free tracks only)",
-                    )
+                with gr.Accordion("Generation settings", open=False):
+                    with gr.Row():
+                        backend = gr.Radio(
+                            [("Stable Audio 3 API", "stability"), ("Offline demo sounds (no credits)", "offline")],
+                            value="stability" if HAS_KEY else "offline",
+                            label="Sound source",
+                        )
+                        seed = gr.Number(value=1, precision=0, label="Seed",
+                                         info="Change it to re-roll the sounds.")
+                    with gr.Row():
+                        sfx_mode = gr.Radio(
+                            [("Fill gaps + sections", "gaps"), ("Every hit", "all"), ("Sections only", "sections"), ("No SFX", "off")],
+                            value="gaps",
+                            label="Accents: which hits get a sound",
+                        )
+                        sfx_amount = gr.Radio(
+                            [("Minimal", "minimal"), ("Balanced", "balanced"), ("Busy", "busy")],
+                            value="balanced",
+                            label="Accent density",
+                            info="Only the strongest moves get one, spaced out so they land. Not every move needs a sound.",
+                        )
+                        sfx_level = gr.Slider(-18, 6, value=-4, step=1, label="Accent level (dB vs the song)")
+                    with gr.Row():
+                        section_beat = gr.Checkbox(value=True, label="Generate a style beat for each section")
+                        base_level = gr.Slider(-30, 0, value=-9, step=1, label="Original track inside sections (dB)",
+                                               info="Used when stem separation is off: the whole song goes down by this much.")
+                    with gr.Row():
+                        freeze_cuts = gr.Radio(
+                            [("Music plays on", "off"), ("Music cuts out", "cut"), ("Tape stop", "tapestop")],
+                            value="off",
+                            label="When the dancer freezes",
+                            info="The music stops while the dancer holds a freeze and comes back, in time, when they move.",
+                        )
+                    with gr.Row():
+                        fill_quiet = gr.Checkbox(value=True, label="Fill quiet parts where the dancer keeps moving")
+                        inpaint = gr.Checkbox(
+                            value=False,
+                            label="Restyle sections by inpainting the song (royalty-free tracks only)",
+                        )
 
-            with gr.Accordion("Mix & master", open=False):
+                with gr.Accordion("Mix & master", open=False):
+                    with gr.Row():
+                        separate_stems = gr.Checkbox(
+                            value=True,
+                            label="Separate the original song with AI (vocals / drums / bass / other)",
+                            info="Lets each part of the song have its own level, e.g. keep the vocal up while the old drums drop "
+                                 "under the new beat. Takes a little while on first run, then it's cached.",
+                        )
+                        stem_mode = gr.Radio(
+                            [("Auto: AI decides from what clashes", "auto"), ("Manual levels", "manual")],
+                            value="auto",
+                            label="Original song levels inside sections",
+                        )
+                    with gr.Row(visible=False) as manual_row:
+                        vocals_db = gr.Slider(-40, 6, value=0, step=1, label="Vocals (dB)")
+                        drums_db = gr.Slider(-40, 6, value=-12, step=1, label="Drums (dB)")
+                        bass_db = gr.Slider(-40, 6, value=-6, step=1, label="Bass (dB)")
+                        other_db = gr.Slider(-40, 6, value=-4, step=1, label="Other / melody (dB)")
+                    master_target = gr.Radio(
+                        [("Stage (-11 LUFS)", "stage"), ("Battle / club (-9 LUFS)", "loud"), ("Reference (-14 LUFS)", "reference"),
+                         ("Keep original level", "off")],
+                        value="stage",
+                        label="Master the full track for",
+                        info="Loudness-matched and limited to -1 dBTP so it plays cleanly through a PA. "
+                             "When only some parts are edited, the rest stays untouched and only peaks are made safe.",
+                    )
+                stem_mode.change(lambda m: gr.update(visible=m == "manual"), inputs=stem_mode, outputs=manual_row)
+
+                generate_btn = gr.Button("Generate draft", variant="primary", elem_classes="action-btn")
+
+            with gr.Column(elem_classes="dj-section dj-drop"):
+                gr.HTML(heading("the drop", "Your dance, re-scored"), padding=False, container=False)
                 with gr.Row():
-                    separate_stems = gr.Checkbox(
-                        value=True,
-                        label="Separate the original song with AI (vocals / drums / bass / other)",
-                        info="Lets each part of the song have its own level, e.g. keep the vocal up while the old drums drop "
-                             "under the new beat. Takes a little while on first run, then it's cached.",
-                    )
-                    stem_mode = gr.Radio(
-                        [("Auto: AI decides from what clashes", "auto"), ("Manual levels", "manual")],
-                        value="auto",
-                        label="Original song levels inside sections",
-                    )
-                with gr.Row(visible=False) as manual_row:
-                    vocals_db = gr.Slider(-40, 6, value=0, step=1, label="Vocals (dB)")
-                    drums_db = gr.Slider(-40, 6, value=-12, step=1, label="Drums (dB)")
-                    bass_db = gr.Slider(-40, 6, value=-6, step=1, label="Bass (dB)")
-                    other_db = gr.Slider(-40, 6, value=-4, step=1, label="Other / melody (dB)")
-                master_target = gr.Radio(
-                    [("Stage (-11 LUFS)", "stage"), ("Battle / club (-9 LUFS)", "loud"), ("Reference (-14 LUFS)", "reference"),
-                     ("Keep original level", "off")],
-                    value="stage",
-                    label="Master the full track for",
-                    info="Loudness-matched and limited to -1 dBTP so it plays cleanly through a PA. "
-                         "When only some parts are edited, the rest stays untouched and only peaks are made safe.",
-                )
-            stem_mode.change(lambda m: gr.update(visible=m == "manual"), inputs=stem_mode, outputs=manual_row)
+                    video_out = gr.Video(label="Result")
+                    with gr.Column():
+                        audio_out = gr.Audio(label="Edited track (24-bit WAV)", type="filepath")
+                        generated_out = gr.Audio(label="Generated layer only (stem)", type="filepath")
+                        midi_out = gr.File(label="MIDI: the dancer's hits + sounds, to remix in your DAW", visible=False)
+                report = gr.Markdown(elem_classes="dj-on-pink")
 
-            generate_btn = gr.Button("Generate draft", variant="primary", elem_classes="action-btn")
-
-            with gr.Row():
-                video_out = gr.Video(label="Result")
-                with gr.Column():
-                    audio_out = gr.Audio(label="Edited track (24-bit WAV)", type="filepath")
-                    generated_out = gr.Audio(label="Generated layer only (stem)", type="filepath")
-                    midi_out = gr.File(label="MIDI: the dancer's hits + sounds, to remix in your DAW", visible=False)
-            report = gr.Markdown()
-
-            with gr.Accordion("Detected hits", open=False):
-                hits_df = gr.Dataframe(headers=["Bar.beat", "Time", "Strength", "Body part", "Music", "On beat"], interactive=False)
+                with gr.Accordion("Detected hits", open=False):
+                    hits_df = gr.Dataframe(headers=["Bar.beat", "Time", "Strength", "Body part", "Music", "On beat"], interactive=False)
 
 
-        with gr.Tab("Studio", id="studio"):
+        with gr.Tab("Studio", id="studio", elem_id="dj-studio-tab"):
             gr.Markdown(
                 "Every generated sound, beat and fill as a clip on a timeline, over the original song split into its parts. "
                 "Move, split, trim, copy and paste clips, drag each clip's volume line and fades, mute or solo tracks, swap sounds, "
@@ -486,4 +515,4 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
 
 
 if __name__ == "__main__":
-    demo.launch(theme=theme, css=css + LANDING_CSS, head=FONTS_HEAD, allowed_paths=[str(OUTPUT_DIR), str(REEL_DIR)])
+    demo.launch(theme=theme, css=css + LANDING_CSS + EDIT_CSS, head=FONTS_HEAD, allowed_paths=[str(OUTPUT_DIR), str(REEL_DIR)])

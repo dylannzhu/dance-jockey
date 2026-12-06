@@ -126,6 +126,9 @@ body.dt-ready { padding-left: var(--dt-side); }
   margin: 0; font-family: var(--dt-serif); font-style: italic; font-weight: 400;
   font-size: 54px; line-height: 0.92; letter-spacing: -0.02em; color: var(--dt-ink);
 }
+.dt-sub {
+  margin: 10px 0 0; font-family: var(--dt-grotesk); font-weight: 500; font-size: 15px; letter-spacing: 0.02em; color: var(--dt-ink);
+}
 .dt-desc {
   margin: 4px 0 0; font-family: var(--dt-grotesk); font-weight: 500; font-size: 13.5px; line-height: 1.55;
   letter-spacing: 0.13em; text-transform: uppercase; color: var(--dt-ink);

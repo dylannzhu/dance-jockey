@@ -20,7 +20,7 @@ if (!window.__dtLanding) {
 
   const side = make(
     '<aside class="dt-side">' +
-      '<a class="dt-logo" href="#" aria-label="DanceTrack Editor, home" title="Home"><span>d</span><em>t</em></a>' +
+      '<a class="dt-logo" href="#" aria-label="dance jockey, home" title="Home"><span>d</span><em>j</em></a>' +
       '<nav class="dt-nav">' +
         '<a class="dt-nav-btn dt-nav-studio" href="#" aria-label="Open the studio" title="Studio">' + ICON_STUDIO + "</a>" +
         '<a class="dt-nav-btn" href="https://stability.ai" target="_blank" rel="noopener" aria-label="Stability AI, our sponsor" title="Stability AI">' + ICON_SPONSOR + "</a>" +
@@ -43,7 +43,7 @@ if (!window.__dtLanding) {
           '<span class="dt-player-hint">Drop a video<br>or click to choose</span>' +
         "</button>" +
         '<div class="dt-card-foot">' +
-          '<h1 class="dt-title">DanceTrack<br>Editor</h1>' +
+          '<div class="dt-titles"><h1 class="dt-title">dance<br>jockey</h1><p class="dt-sub">a new type of DJ</p></div>' +
           '<p class="dt-desc">Show mixes for dance, in minutes • Every hit scored in the song’s key and tempo • Stems, kit and MIDI straight into your DAW</p>' +
         "</div>" +
       "</div>" +

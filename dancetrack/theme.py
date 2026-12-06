@@ -1,4 +1,4 @@
-"""Gradio theme and CSS for the app, in the palette #222831 / #393E46 / #948979 / #DFD0B8."""
+"""Gradio theme and CSS for the app: dark cards on the landing card's pink, Space Grotesk and Instrument Serif."""
 
 import inspect
 
@@ -22,6 +22,13 @@ BLUE = "#4D9FFF"
 VIOLET = "#9B6BFF"
 CYAN = "#3EC6E0"
 MONO = '"JetBrains Mono", ui-monospace, monospace'
+# The landing card's pink, its complement, and the two typefaces (an editorial serif, a geometric grotesk).
+PAGE = "#d15aa7"
+PAGE_ALT = "#5ad184"
+PAGE_INK = "#141014"
+CREAM = "#f2ebdf"
+GROTESK = '"Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif'
+SERIF = '"Instrument Serif", "Iowan Old Style", Georgia, serif'
 
 
 _THEME_KEYS = set(inspect.signature(gr.themes.Base.set).parameters)
@@ -38,7 +45,7 @@ def _both(**values):
 
 
 theme = gr.themes.Base(
-    font=[gr.themes.GoogleFont("Inter"), "ui-sans-serif", "system-ui", "sans-serif"],
+    font=[gr.themes.GoogleFont("Space Grotesk"), "ui-sans-serif", "system-ui", "sans-serif"],
     font_mono=[gr.themes.GoogleFont("JetBrains Mono"), "ui-monospace", "monospace"],
     radius_size=gr.themes.sizes.radius_sm,
 ).set(
@@ -107,12 +114,12 @@ theme = gr.themes.Base(
         button_small_radius="4px",
         button_large_padding="14px 28px",
         button_large_text_weight="600",
-        button_primary_background_fill=ACCENT,
-        button_primary_background_fill_hover=ACCENT_HOVER,
-        button_primary_text_color=INK,
-        button_primary_text_color_hover=INK,
-        button_primary_border_color=ACCENT,
-        button_primary_border_color_hover=ACCENT_HOVER,
+        button_primary_background_fill=PAGE_INK,
+        button_primary_background_fill_hover=PAGE_ALT,
+        button_primary_text_color=CREAM,
+        button_primary_text_color_hover=PAGE_INK,
+        button_primary_border_color=PAGE_INK,
+        button_primary_border_color_hover=PAGE_INK,
         button_primary_shadow="none",
         button_primary_shadow_hover=f"0 0 28px {ACCENT}33",
         button_secondary_background_fill="transparent",
@@ -137,190 +144,16 @@ theme = gr.themes.Base(
 )
 
 css = f"""
-/* ---------- page ---------- */
+/* ---------- page: the landing card's pink ---------- */
 body, gradio-app {{
-    background:
-        radial-gradient(1100px 380px at 85% -160px, {VIOLET}14, transparent 70%),
-        radial-gradient(900px 360px at 10% -180px, {PINK}10, transparent 70%),
-        {INK} !important;
+    background: {PAGE} !important;
 }}
 .gradio-container {{
-    max-width: 1320px !important;
+    max-width: 1440px !important;
     margin: 0 auto !important;
-    padding: 0 24px 56px !important;
-}}
-.gradio-container, .gradio-container * {{
-    font-feature-settings: "cv11", "ss01";
+    padding: 0 28px 56px !important;
 }}
 ::selection {{ background: {ACCENT}; color: {INK}; }}
-
-/* ---------- header: a starry band with a title tile and the glowing orb ---------- */
-#header, #header.block {{
-    position: relative;
-    overflow: hidden;
-    margin: 20px 0 22px !important;
-    padding: 30px 32px !important;
-    text-align: left;
-    border: 1px solid {LINE} !important;
-    border-radius: 8px !important;
-    background:
-        radial-gradient(1px 1px at 12% 30%, #ffffff55, transparent 60%),
-        radial-gradient(1px 1px at 27% 72%, #ffffff40, transparent 60%),
-        radial-gradient(1px 1px at 41% 18%, #ffffff50, transparent 60%),
-        radial-gradient(1px 1px at 58% 64%, #ffffff35, transparent 60%),
-        radial-gradient(1px 1px at 66% 26%, #ffffff45, transparent 60%),
-        radial-gradient(1px 1px at 79% 80%, #ffffff30, transparent 60%),
-        radial-gradient(1px 1px at 91% 40%, #ffffff40, transparent 60%),
-        radial-gradient(600px 220px at 30% 0%, #4B3A6A55, transparent 70%),
-        radial-gradient(500px 240px at 75% 100%, #5A3B4A44, transparent 70%),
-        linear-gradient(180deg, #141218, {SLATE}) !important;
-    box-shadow: none !important;
-}}
-#header .dt-top {{
-    display: flex;
-    align-items: center;
-    gap: 16px;
-}}
-#header .dt-tile {{
-    flex: 0 0 auto;
-    display: grid;
-    place-items: center;
-    width: 46px;
-    height: 46px;
-    border-radius: 6px;
-    background: linear-gradient(135deg, #C9B8E8, #9E8BC9);
-    box-shadow: 0 0 0 1px #ffffff1a inset;
-}}
-#header .dt-bars {{
-    display: inline-flex;
-    align-items: flex-end;
-    gap: 3px;
-    height: 20px;
-}}
-#header .dt-bars i {{
-    display: block;
-    width: 3px;
-    border-radius: 1px;
-    background: #1B1726;
-    animation: dt-eq 1.1s ease-in-out infinite;
-}}
-#header .dt-bars i:nth-child(1) {{ animation-delay: -0.2s; }}
-#header .dt-bars i:nth-child(2) {{ animation-delay: -0.6s; }}
-#header .dt-bars i:nth-child(3) {{ animation-delay: -0.9s; }}
-#header .dt-bars i:nth-child(4) {{ animation-delay: -0.4s; }}
-@keyframes dt-eq {{
-    0%, 100% {{ height: 30%; }}
-    50% {{ height: 100%; }}
-}}
-#header h1 {{
-    margin: 0;
-    font-size: clamp(26px, 3.2vw, 34px);
-    line-height: 1.1;
-    font-weight: 600;
-    letter-spacing: -0.02em;
-    color: {SAND};
-}}
-#header h1 span {{ color: {SUBTLE}; font-weight: 400; }}
-#header .dt-badge {{
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    margin-left: auto;
-    padding: 6px 12px;
-    border: 1px solid {LINE2};
-    border-radius: 4px;
-    color: {SAND};
-    font-family: {MONO};
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.12em;
-    text-transform: uppercase;
-    background: {INK}cc;
-}}
-#header .dt-dot {{
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: conic-gradient({PINK}, {BLUE}, {VIOLET}, {PINK});
-    animation: dt-pulse 1.8s ease-out infinite;
-}}
-@keyframes dt-pulse {{
-    0% {{ box-shadow: 0 0 0 0 {PINK}99; }}
-    70% {{ box-shadow: 0 0 0 8px {PINK}00; }}
-    100% {{ box-shadow: 0 0 0 0 {PINK}00; }}
-}}
-#header p {{
-    max-width: 640px;
-    margin: 16px 0 0;
-    color: {SUBTLE};
-    font-size: 15px;
-    line-height: 1.6;
-}}
-#header .dt-orb {{
-    position: absolute;
-    right: 210px;
-    top: 50%;
-    width: 150px;
-    height: 150px;
-    margin-top: -75px;
-    border-radius: 50%;
-    background:
-        radial-gradient(circle at 35% 30%, {CYAN}cc, transparent 45%),
-        radial-gradient(circle at 70% 65%, {PINK}, transparent 55%),
-        radial-gradient(circle at 30% 75%, {VIOLET}, transparent 55%),
-        radial-gradient(circle at 60% 35%, {BLUE}, transparent 60%),
-        {PINK};
-    filter: blur(0.5px) saturate(1.15);
-    box-shadow: 0 0 0 3px {PINK}66, 0 0 60px {PINK}44, 0 0 120px {VIOLET}33;
-    opacity: 0.55;
-    animation: dt-spin 24s linear infinite;
-    pointer-events: none;
-}}
-@keyframes dt-spin {{ to {{ transform: rotate(360deg); }} }}
-@media (max-width: 900px) {{ #header .dt-orb {{ display: none; }} }}
-@media (prefers-reduced-motion: reduce) {{
-    #header .dt-dot, #header .dt-bars i, #header .dt-orb {{ animation: none; }}
-    #header .dt-bars i {{ height: 70%; }}
-}}
-
-/* ---------- main tabs: a segmented control ---------- */
-.tab-wrapper {{
-    margin-bottom: 20px !important;
-}}
-.tab-container:not(.visually-hidden) {{
-    gap: 0 !important;
-    height: auto !important;
-}}
-.tab-container:not(.visually-hidden) > button[role="tab"] {{
-    flex: 0 0 auto;
-    min-width: 132px;
-    max-width: none !important;
-    justify-content: center;
-    padding: 10px 22px !important;
-    font-size: 15px;
-    font-weight: 500;
-    color: {SUBTLE};
-    border: 1px solid {LINE2} !important;
-    border-radius: 0 !important;
-    background: transparent !important;
-    transition: color 0.18s ease, background 0.18s ease;
-}}
-.tab-container:not(.visually-hidden) > button[role="tab"]:first-of-type {{ border-radius: 4px 0 0 4px !important; }}
-.tab-container:not(.visually-hidden) > button[role="tab"]:last-of-type {{ border-radius: 0 4px 4px 0 !important; border-left: none !important; }}
-.tab-container:not(.visually-hidden) > button[role="tab"]:hover {{
-    color: {SAND};
-}}
-.tab-container:not(.visually-hidden) > button[role="tab"].selected,
-.tab-container:not(.visually-hidden) > button[role="tab"][aria-selected="true"] {{
-    color: {SAND};
-    background: {RAISED} !important;
-}}
-.tab-container:not(.visually-hidden) > button[role="tab"]::after {{
-    display: none !important;
-}}
-.tab-container::after {{
-    display: none !important;
-}}
 
 /* ---------- blocks: dark cards with mono, uppercase labels ---------- */
 .block {{
@@ -330,7 +163,7 @@ body, gradio-app {{
     border-color: {LINE2} !important;
 }}
 [data-testid="block-label"], .block > label > span:first-child, [data-testid="block-info"]:not(.info) {{
-    font-family: {MONO} !important;
+    font-family: {GROTESK} !important;
     text-transform: uppercase;
     letter-spacing: 0.12em;
 }}
@@ -347,11 +180,11 @@ body, gradio-app {{
     font-family: var(--font);
 }}
 .label-wrap {{
-    font-family: {MONO} !important;
-    font-size: 12px !important;
-    font-weight: 700 !important;
-    text-transform: uppercase;
-    letter-spacing: 0.12em;
+    font-family: {SERIF} !important;
+    font-style: italic;
+    font-size: 26px !important;
+    font-weight: 400 !important;
+    letter-spacing: -0.01em;
     color: {SAND} !important;
 }}
 .label-wrap:hover, .label-wrap.open {{
@@ -359,7 +192,7 @@ body, gradio-app {{
 }}
 input[type="number"], .tabular, .studio-time {{
     font-variant-numeric: tabular-nums;
-    font-family: {MONO};
+    font-family: {GROTESK};
 }}
 textarea, input[type="text"] {{
     font-size: 15px !important;
@@ -387,7 +220,7 @@ textarea, input[type="text"] {{
     color: {SAND};
 }}
 .prose table th {{
-    font-family: {MONO};
+    font-family: {GROTESK};
     font-size: 11px;
     text-transform: uppercase;
     letter-spacing: 0.1em;
@@ -411,7 +244,7 @@ button.secondary {{
 
 /* ---------- studio intro ---------- */
 .studio-intro {{
-    color: {SUBTLE};
+    color: {PAGE_INK};
     max-width: 860px;
     margin-bottom: 10px;
     padding-left: 14px;
@@ -429,16 +262,7 @@ button.secondary {{
 ::-webkit-scrollbar-thumb {{ background: {LINE2}; border-radius: 0; border: 2px solid {INK}; }}
 ::-webkit-scrollbar-thumb:hover {{ background: {TAUPE}; }}
 footer {{
-    opacity: 0.3;
+    opacity: 0.55;
 }}
-"""
-
-HEADER_HTML = """
-<div class="dt-orb"></div>
-<div class="dt-top">
-  <div class="dt-tile"><span class="dt-bars"><i></i><i></i><i></i><i></i></span></div>
-  <h1>DanceTrack <span>Editor</span></h1>
-  <div class="dt-badge"><span class="dt-dot"></span>Stable Audio 3</div>
-</div>
-<p>Drop in a dance video. AI reads the moves and the style, then Stable Audio re-scores the track so every hit lands.</p>
+footer, footer a, footer button {{ color: {PAGE_INK} !important; }}
 """
