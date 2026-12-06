@@ -1,17 +1,16 @@
-"""Recognise the dance style from the movement (and, as a hint, from the song).
+"""Recognise the dance style from the movement alone.
 
-Each style has a movement profile: the typical value and spread of features measured from the
-pose track (how arm- or leg-led the dance is, hands framing the face, torso tilt, how low the
-hips go, overall energy, how many hits and how hard). A stretch of dance is scored against every
-profile; the closest profiles win. The song's AI-listening genre tags nudge the result (house music
-suggests house dance), but never outweigh the movement.
+The trained model decides (dancetrack/style_model.joblib, see scripts/train_style_model.py): a
+classifier trained on real video, the AIST Dance Video Database (six street styles by professional
+dancers, filmed by real cameras) plus openly licensed clips that add vogue and phone-style footage,
+all run through the app's own tracker and motion analysis. The music is deliberately not used: the
+app may restyle the music to fit the moves, so the moves have to say what the dance is.
 
-A second opinion comes from the trained model (dancetrack/style_model.joblib, see
-scripts/train_style_model.py): a classifier trained on AIST++, 985 dances by 21 professional dancers,
-79% right on dancers it never saw. It's reported alongside, but doesn't decide: it knows no vogue,
-and studio motion capture doesn't carry over fully to phone video (it called a real waacking clip
-krump). Merging it with the vogue profile made things worse: the profile also matches about 40% of
-real krump, waacking and hip-hop dances. A model trained on phone clips, vogue included, is the fix.
+Each style also has a hand-made movement profile: the typical value and spread of the features
+measured from the pose track (how arm- or leg-led the dance is, hands framing the face, torso
+tilt, how low the hips go, overall energy, how many hits and how hard). They explain a decision in
+plain words, and decide only when no model covering every style is installed (an older model,
+trained on AIST++ motion capture without vogue, is then shown as a second opinion).
 """
 
 from __future__ import annotations
@@ -60,17 +59,6 @@ PROFILES: dict[str, dict[str, tuple[float, float]]] = {
 FEATURE_WEIGHT = {"arm_ratio": 1.2, "hands_head": 1.2, "tilt": 1.0, "low_hips": 0.9, "energy": 0.8,
                   "hit_rate": 0.6, "sharpness": 0.5, "arm_spin": 0.9}
 
-# Song genres (from AI listening) that suggest a dance style.
-GENRE_HINTS: dict[str, dict[str, float]] = {
-    "ballroom vogue beat": {"vogue": 1.0}, "house": {"house": 0.8}, "deep house": {"house": 0.8},
-    "funk": {"popping": 0.7, "breaking": 0.5, "waacking": 0.6}, "electro": {"popping": 0.8},
-    "breakbeat": {"breaking": 1.0}, "disco": {"waacking": 1.0}, "soul": {"waacking": 0.5},
-    "hip hop": {"hiphop": 0.8}, "boom bap hip hop": {"hiphop": 0.6, "breaking": 0.6},
-    "trap": {"hiphop": 0.6, "krump": 0.5}, "drill": {"hiphop": 0.5, "krump": 0.5}, "dubstep": {"krump": 0.5},
-    "lo-fi hip hop": {"hiphop": 0.5}, "techno": {"house": 0.5},
-}
-MUSIC_WEIGHT = 0.6  # tags below MIN_TAG_P are ignored; at most, the song moves a style's log-score by this much
-MIN_TAG_P = 0.15  # AI-listening genre guesses weaker than this are too unsure to count
 TEMPERATURE = 1.6  # higher = less confident probabilities
 UNSURE_BELOW = 0.6  # below this the app asks the user to check the style (see StyleGuess.unsure)
 
@@ -94,7 +82,6 @@ class StyleGuess:
     confidence: float  # probability of the top style, 0-1
     ranking: list[tuple[str, float]] = field(default_factory=list)  # (style key, probability), best first
     reasons: list[str] = field(default_factory=list)
-    music_hint: str = ""  # the song genre that nudged it, if any
     model: list[tuple[str, float]] = field(default_factory=list)  # the trained model's opinion, best first
     chosen: bool = False  # picked by the user rather than detected
 
@@ -105,9 +92,8 @@ class StyleGuess:
         return (self.model[0][0] == self.key) if self.model else None
 
     def unsure(self) -> bool:
-        """Worth asking the user to check: the profiles are under 60% sure, or the trained model names a
-        different style (it can't confirm vogue, which it never saw). On 35 real clips (scripts/eval_style.py)
-        the guesses this lets through were right 91% of the time; the ones it flags, 17%."""
+        """Worth asking the user to check: under UNSURE_BELOW sure, or (with only the old profiles deciding)
+        the trained model names a different style; it can't confirm vogue, which it never saw."""
         if self.chosen:
             return False
         if self.confidence < UNSURE_BELOW:
@@ -131,42 +117,29 @@ def _features(wf: WindowFeatures, sel: np.ndarray | None = None) -> dict[str, fl
     return out
 
 
-def _music_bias(tags) -> tuple[dict[str, float], str]:
-    bias = {k: 0.0 for k in PROFILES}
-    if tags is None or not getattr(tags, "genres", None):
-        return bias, ""
-    hint = ""
-    for label, p in tags.genres[:3]:
-        if p < MIN_TAG_P:
-            continue
-        for style, w in GENRE_HINTS.get(label, {}).items():
-            bias[style] += MUSIC_WEIGHT * w * float(p) / max(float(tags.genres[0][1]), 1e-6)
-            if not hint and w >= 0.5:
-                hint = label
-    return {k: min(v, MUSIC_WEIGHT) for k, v in bias.items()}, hint
-
-
-def score_features(feats: dict[str, float], tags=None, model_p: dict[str, float] | None = None) -> StyleGuess:
+def score_features(feats: dict[str, float], model_p: dict[str, float] | None = None) -> StyleGuess:
     """Rank the preset styles for one set of movement features.
 
-    `model_p` is the trained model's probability for each style it knows: reported, not used to rank.
+    `model_p` is the trained model's probability for each style it knows. A model that knows every
+    style decides; an older one (no vogue) is reported alongside the profiles' ranking.
     """
+    model = sorted((model_p or {}).items(), key=lambda kv: -kv[1])
+    if model and set(model_p) >= set(PROFILES):
+        model = [(k, p) for k, p in model if k in PRESETS]
+        best = model[0][0]
+        return StyleGuess(best, PRESETS[best].name, model[0][1], model, _explain(best, feats), model)
     logits = {}
     for key, prof in PROFILES.items():
         d = sum(FEATURE_WEIGHT[f] * ((feats[f] - mu) / sd) ** 2 for f, (mu, sd) in prof.items()
                 if np.isfinite(feats[f]))  # a feature that couldn't be measured counts for no style
         logits[key] = -0.5 * d / TEMPERATURE
-    bias, hint = _music_bias(tags)
-    for k in logits:
-        logits[k] += bias[k]
     keys = list(logits)
     z = np.array([logits[k] for k in keys])
     p = np.exp(z - z.max())
     p /= p.sum()
     ranking = sorted(zip(keys, p.tolist()), key=lambda kv: -kv[1])
     best = ranking[0][0]
-    return StyleGuess(best, PRESETS[best].name, ranking[0][1], ranking, _explain(best, feats),
-                      hint if bias[best] > 0 else "", sorted((model_p or {}).items(), key=lambda kv: -kv[1]))
+    return StyleGuess(best, PRESETS[best].name, ranking[0][1], ranking, _explain(best, feats), model)
 
 
 def _explain(key: str, feats: dict[str, float]) -> list[str]:
@@ -185,13 +158,13 @@ def _explain(key: str, feats: dict[str, float]) -> list[str]:
     return [_REASONS[f][0 if high else 1] for _, f, high in sorted(scored, reverse=True)[:3]]
 
 
-def detect_style(motion: MotionAnalysis, tags=None) -> StyleGuess:
+def detect_style(motion: MotionAnalysis) -> StyleGuess:
     """The style of the whole dance."""
     wf = window_features(motion)
-    return score_features(_features(wf), tags, style_model.predict(motion, wf))
+    return score_features(_features(wf), style_model.predict(motion, wf))
 
 
-def detect_section_styles(motion: MotionAnalysis, spans: list[tuple[float, float]], tags=None) -> list[StyleGuess]:
+def detect_section_styles(motion: MotionAnalysis, spans: list[tuple[float, float]]) -> list[StyleGuess]:
     """The style of each stretch of the dance (a routine can change style mid-way)."""
     wf = window_features(motion)
     out = []
@@ -199,5 +172,5 @@ def detect_section_styles(motion: MotionAnalysis, spans: list[tuple[float, float
         sel = (wf.centers >= start) & (wf.centers <= end)
         if not sel.any():
             sel = np.abs(wf.centers - (start + end) / 2) == np.abs(wf.centers - (start + end) / 2).min()
-        out.append(score_features(_features(wf, sel), tags, style_model.predict(motion, wf, start, end)))
+        out.append(score_features(_features(wf, sel), style_model.predict(motion, wf, start, end)))
     return out

@@ -437,3 +437,52 @@ def window_features(m: MotionAnalysis, win: float = 2.0, hop: float = 0.5) -> Wi
         vals["sharpness"].append(hit_s[in_win].mean() if in_win.any() else 0.0)
         vals["arm_spin"].append(float(spin[sel].mean()) if spin is not None else np.nan)  # NaN: not measured
     return WindowFeatures(centers=centers, hop=hop, values={k: np.asarray(v) for k, v in vals.items()})
+
+
+# --------------------------------------------------------------------------- freezes
+FREEZE_MIN_BEATS = 1.5  # held at least this long: a freeze the music can stop for (shorter holds are moving poses)
+FREEZE_MAX_BEATS = 8.0  # still for longer than this mid-video: standing around, not a freeze
+
+
+def find_freezes(
+    m: MotionAnalysis, beat: float, min_beats: float = FREEZE_MIN_BEATS, max_beats: float = FREEZE_MAX_BEATS
+) -> list[tuple[float, float]]:
+    """Freezes: hits the dancer stops dead on and holds. (start, end) in seconds, from the hit to
+    the moment they move again.
+
+    The pose tracker's jitter never lets the speed reach zero, so "still" is judged against this
+    dancer's own movement: slower than a quarter of their fast moves, or than the speed they're
+    under a quarter of the time, whichever is higher. A single jittery frame doesn't end a freeze;
+    two frames of movement, or one clear move, does. A hold that runs to the end of the video is
+    the final pose and always counts; anything longer than `max_beats` elsewhere doesn't.
+    """
+    sp = m.speed
+    n = len(sp)
+    if n < 3 or not m.hits:
+        return []
+    p25, p90 = np.nanpercentile(sp, [25, 90])
+    still = max(0.25 * float(p90), float(p25))
+    fps = m.fps
+    out: list[tuple[float, float]] = []
+    for h in sorted(m.hits, key=lambda h: h.time):
+        if out and h.time < out[-1][1]:
+            continue  # inside the freeze already found
+        i = int(round(h.time * fps))
+        j = i + max(1, int(round(0.08 * fps)))  # just after the hit: already stopped?
+        if j >= n or sp[j] >= still:
+            continue
+        k = j
+        while k < n - 1 and not (sp[k] >= 2 * still or (sp[k] >= still and sp[k + 1] >= still)):
+            k += 1
+        to_end = k >= n - 1
+        end = m.duration if to_end else k / fps
+        hold = end - h.time
+        if hold < max(0.6, min_beats * beat) or (hold > max_beats * beat and not to_end):
+            continue
+        if any(h.time - 0.2 <= c <= end for c in m.track_cuts):
+            continue  # the tracker switched person: the stillness may be someone else's
+        if out and h.time - out[-1][1] < 0.2:
+            out[-1] = (out[-1][0], end)  # a twitch in the middle of one freeze
+        else:
+            out.append((h.time, end))
+    return out

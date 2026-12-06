@@ -142,6 +142,8 @@ def render_mix(
     stems: dict[str, np.ndarray] | None = None,
     protect: tuple[str, ...] = ("vocals",),
     track_db: dict[str, float] | None = None,
+    cuts: list[tuple[float, float]] | None = None,
+    cut_style: str = "cut",
 ) -> tuple[np.ndarray, np.ndarray]:
     """Mix generated audio over the original. Returns (mix, generated-only bus); no limiting.
 
@@ -152,11 +154,15 @@ def render_mix(
 
     `track_db` sets a fixed level per part of the original ("mix" when there are no stems), on top
     of the ducking: the studio's track faders. Below -90 dB a part is muted.
+
+    `cuts` are freezes: spans where the music (the song and the generated beats) stops while the
+    sound effects play on, so the hit lands into silence (see `cut_music`).
     """
     n = len(base)
     names = list(stems) if stems else ["mix"]
     gains = {k: np.ones(n, np.float32) for k in names}
-    bus = np.zeros_like(base, dtype=np.float32)
+    bus = np.zeros_like(base, dtype=np.float32)  # generated music: beats, fills, inpainted parts
+    sfx = np.zeros_like(base, dtype=np.float32)  # sound effects, kept apart so a freeze cut leaves them
 
     def duck(k: str, a: int, curve: np.ndarray) -> None:
         gains[k][a : a + len(curve)] = np.minimum(gains[k][a : a + len(curve)], curve)
@@ -191,7 +197,7 @@ def render_mix(
         if start >= n or start < 0:
             continue
         audio = ev.audio[: n - start] * db_to_gain(ev.gain_db)
-        bus[start : start + len(audio)] += audio
+        sfx[start : start + len(audio)] += audio
         if sfx_duck_db > 0:
             a, b = max(0, start - pre), min(n, start + post)
             for k in names:
@@ -203,15 +209,61 @@ def render_mix(
             gains[k] *= np.float32(0.0 if db <= -90 else db_to_gain(db))
 
     if not stems:
-        return (base * gains["mix"][:, None] + bus).astype(np.float32), bus
-    mix = (base + bus).astype(np.float32)
-    for k in names:
-        changed = gains[k] != 1.0
-        if changed.any():
-            idx = np.flatnonzero(changed)
-            a, b = idx[0], idx[-1] + 1
-            mix[a:b] += stems[k][a:b] * (gains[k][a:b] - 1.0)[:, None]
-    return mix, bus
+        music = (base * gains["mix"][:, None] + bus).astype(np.float32)
+    else:
+        music = (base + bus).astype(np.float32)
+        for k in names:
+            changed = gains[k] != 1.0
+            if changed.any():
+                idx = np.flatnonzero(changed)
+                a, b = idx[0], idx[-1] + 1
+                music[a:b] += stems[k][a:b] * (gains[k][a:b] - 1.0)[:, None]
+    if cuts:
+        music, bus = cut_music(music, cuts, sr, cut_style), cut_music(bus, cuts, sr, cut_style)
+    return music + sfx, bus + sfx
+
+
+CUT_HOLD = 0.04  # seconds the music plays on after the freeze hit, so the hit itself lands, then a 40 ms drop
+TAPE_STOP = 0.5  # seconds for the music to wind down to a stop, like a turntable losing power
+
+
+def cut_music(
+    x: np.ndarray, cuts: list[tuple[float, float]], sr: int = SAMPLE_RATE, style: str = "cut"
+) -> np.ndarray:
+    """Silence `x` over each (start, end) span: the music stops when the dancer freezes and comes
+    back when they move. It keeps running underneath, so it comes back exactly where the dance is.
+
+    "cut" lets the hit land and drops out 40 ms later; "tapestop" winds the music down from the hit
+    (slower and lower until it stops). Either way it snaps back in over 12 ms, without a click.
+    """
+    out = x.astype(np.float32, copy=True)
+    n = len(out)
+    for start, end in cuts:
+        a, b = max(0, int(round(start * sr))), min(n, int(round(end * sr)))
+        if b - a < int(0.1 * sr):
+            continue
+        if style == "tapestop":
+            d = min(int(TAPE_STOP * sr), b - a)
+            t = np.arange(d, dtype=np.float64)
+            read = a + t - t * t / (2.0 * d)  # playback slows steadily from full speed to a stop
+            i0 = np.minimum(read.astype(np.int64), n - 1)
+            i1 = np.minimum(i0 + 1, n - 1)
+            frac = (read - i0).astype(np.float32)[:, None]
+            wound = x[i0] * (1.0 - frac) + x[i1] * frac
+            tail = max(1, d // 3)  # it fades out over the last third, as it gets too slow to hear
+            wound[-tail:] *= np.cos(0.5 * np.pi * np.linspace(0, 1, tail, dtype=np.float32))[:, None]
+            out[a : a + d] = wound
+            silent = a + d
+        else:
+            hold = min(int(CUT_HOLD * sr), (b - a) // 2)
+            drop = min(int(0.04 * sr), b - a - hold)
+            out[a + hold : a + hold + drop] *= np.cos(0.5 * np.pi * np.linspace(0, 1, drop, dtype=np.float32))[:, None]
+            silent = a + hold + drop
+        out[silent:b] = 0.0
+        back = min(int(0.012 * sr), n - b)
+        if back > 0:
+            out[b : b + back] *= np.sin(0.5 * np.pi * np.linspace(0, 1, back, dtype=np.float32))[:, None]
+    return out
 
 
 def restrict_to_regions(

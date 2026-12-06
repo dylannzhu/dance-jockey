@@ -17,7 +17,7 @@ import librosa
 import numpy as np
 from scipy.ndimage import uniform_filter1d
 
-from .accents import AMOUNTS, Accent, select_accents
+from .accents import AMOUNTS, Accent, _snap, select_accents
 from .automix import SectionMix, decide_section, mix_table
 from .backends import Backend, BackendUnsupported, LedgerEntry, make_backend
 from .blend import (
@@ -36,7 +36,7 @@ from .mastering import (
     LOUDNESS_TARGETS, MasterInfo, hit_loudness, limit_true_peak, limiter_gain, loudness_lufs, master, match_loudness, polish_generated,
     true_peak_db,
 )
-from .motion import Hit, MotionAnalysis, compute_motion, extract_landmarks
+from .motion import Hit, MotionAnalysis, compute_motion, extract_landmarks, find_freezes
 from .music import (
     BEATS_PER_BAR, MusicAnalysis, analyze_music, bar_lines, bar_phase, bar_phase_from_hits, beat_grid, choose_tempo,
     fit_loop_to_tempo, local_beat_line, match_hits, nudge_to_song, quiet_regions,
@@ -50,6 +50,7 @@ from .stems import STEMS, separate
 from .stable_audio import MAX_SECONDS, MIN_INPUT_SECONDS, StableAudioError, refused_before, remember_refusal
 from .style_detect import StyleGuess, detect_section_styles, detect_style
 from .styles import PRESETS, ROLES, SOUND_WEIGHTS, get_style
+from .rhythm_guide import GuideError, build_guide, strength_for
 
 Progress = Callable[[float, str], None]
 MAX_FILLS = 4
@@ -140,7 +141,7 @@ def analyze(
     bars_at = (bar_phase_from_hits(grid, motion.hits) if music.silent
                else bar_phase(load_audio(audio_path), SAMPLE_RATE, grid))
     progress(0.98, "Recognising the dance style")
-    detected = detect_style(motion, tags)
+    detected = detect_style(motion)  # from the moves alone: the music may be restyled to fit them
     style = chosen_style(style_key, detected) if style_key in PRESETS else detected
     analysis = Analysis(
         video_path=video_path,
@@ -211,6 +212,9 @@ class GenerateSettings:
     section_mode: str = "remix"
     base_level_in_section_db: float = -9.0
     fill_quiet: bool = True
+    # When the dancer freezes: off (the music plays on) | cut (it stops dead) | tapestop (it winds
+    # down). Either way it comes back, in time, when they move: the classic show-mix freeze edit.
+    freeze_cuts: str = "off"
     inpaint: bool = False
     backend: str = "stability"  # stability | offline
     seed: int = 1
@@ -218,6 +222,11 @@ class GenerateSettings:
     stem_mode: str = "auto"  # auto (the auto-mixer decides) | manual (stem_levels_db)
     stem_levels_db: dict[str, float] = field(default_factory=lambda: {"vocals": 0.0, "drums": -12.0, "bass": -6.0, "other": -4.0})
     master_target: str | None = "stage"  # key of LOUDNESS_TARGETS, or None to keep the level (peak-safe only)
+    # Rhythm guide (Stable Audio audio-to-audio): off | dancer (a rough drum track of the dancer's hits)
+    # | recording (the producer's own recorded rhythm). Beats and fills then follow its timing.
+    rhythm_guide: str = "off"
+    guide_recording: str = ""  # path of the recorded rhythm
+    guide_follow: float = 0.5  # 0 loose .. 1 tight (see rhythm_guide.strength_for)
     prompt_writer: str = "builtin"  # the built-in writer; "auto" would ask Claude when a key is set (unused)
 
 
@@ -230,6 +239,7 @@ class Plan:
     fills: list[Section]  # quiet stretches to fill with a generated beat
     regions: list[Section]  # parts of the video that may change; the rest keeps the original audio
     api_calls: int
+    freezes: list[Section] = field(default_factory=list)  # held freezes in the parts being edited
 
 
 def plan_generation(analysis: Analysis, settings: GenerateSettings) -> Plan:
@@ -262,7 +272,26 @@ def plan_generation(analysis: Analysis, settings: GenerateSettings) -> Plan:
         # With no song, the fill is the music bed for the whole video, and the style beats drop in on it.
         fills = sorted(sorted(fills, key=lambda q: q.length, reverse=True)[:MAX_FILLS], key=lambda q: q.start)
     section_calls = len(sections) if (settings.section_beat or settings.inpaint) else 0
-    return Plan(accents, len(hits), sound_estimate, sections, fills, regions, sound_estimate + section_calls + len(fills))
+    return Plan(accents, len(hits), sound_estimate, sections, fills, regions, sound_estimate + section_calls + len(fills),
+                freeze_spans(analysis, regions))
+
+
+def freeze_spans(analysis: Analysis, regions: list[Section]) -> list[Section]:
+    """Where the dancer holds a freeze, inside the parts being edited: from the hit they stop on
+    (put on the beat the way a sound effect would be) to the moment they move again."""
+    beat = 60.0 / analysis.tempo
+    spans = []
+    for start, end in find_freezes(analysis.motion, beat):
+        start = _snap(start, analysis.grid, beat)[0]
+        for r in regions:
+            if r.contains(start) and min(end, r.end) - start >= 0.5:
+                spans.append(Section(start, min(end, r.end), "freeze"))
+    return spans
+
+
+def freeze_cuts(settings: GenerateSettings, freezes: list[Section]) -> list[tuple[float, float]]:
+    """The spans the music cuts out over, with the current settings (none when it plays on)."""
+    return [(f.start, f.end) for f in freezes] if settings.freeze_cuts in ("cut", "tapestop") else []
 
 
 def edit_regions(analysis: Analysis, settings: GenerateSettings) -> list[Section]:
@@ -308,6 +337,7 @@ class StudioSeed:
     whole: bool
     video_path: Path
     tone: ToneRef | None = None  # what every generated part is shaped towards (see blend.py)
+    freezes: list[Section] = field(default_factory=list)  # where the music cuts out if freeze cuts are on
 
 
 def make_sound(
@@ -346,13 +376,14 @@ def mixdown(
     base: np.ndarray, events: list[SfxEvent], layers: list[Layer], stems: dict[str, np.ndarray] | None,
     regions: list[Section], whole: bool, master_target: str | None, sr: int = SAMPLE_RATE,
     track_db: dict[str, float] | None = None, preview: bool = False,
+    cuts: list[tuple[float, float]] | None = None, cut_style: str = "cut",
 ) -> tuple[np.ndarray, np.ndarray, MasterInfo]:
     """Mix, then master (whole video) or limit and splice into the untouched original (parts only).
 
     Returns (mix, generated-only bus at the same gain, info). `preview` skips loudness mastering
     (it's slow) and only makes peaks safe, for quick listening in the studio.
     """
-    mix, bus = render_mix(base, events, layers, sr, stems=stems, track_db=track_db)
+    mix, bus = render_mix(base, events, layers, sr, stems=stems, track_db=track_db, cuts=cuts, cut_style=cut_style)
     spans = [(r.start, r.end) for r in regions]
     if whole and not preview:
         target = LOUDNESS_TARGETS.get(master_target) if master_target else None
@@ -393,8 +424,7 @@ def generate(
     style = get_style(settings.style_key or analysis.style_key, settings.extra_prompt)
     plan = plan_generation(analysis, settings)
     # The style of each section, so a routine that changes style mid-way gets music to match each part.
-    section_styles = detect_section_styles(analysis.motion, [(s.start, s.end) for s in plan.sections],
-                                           getattr(analysis, "tags", None))
+    section_styles = detect_section_styles(analysis.motion, [(s.start, s.end) for s in plan.sections])
     if analysis.style is not None and analysis.style.chosen:  # the user's choice holds in every section
         section_styles = [analysis.style] * len(section_styles)
     backend = make_backend(settings.backend)
@@ -480,6 +510,7 @@ def generate(
     # Sections danced in the same style play one generation (one prompt, long enough for the longest
     # of them), so they share one kit and a style that comes back costs nothing more.
     style_of = [section_styles[i].name if i < len(section_styles) else style.name for i in range(len(plan.sections))]
+    guide = rhythm_guide_of(settings)
     shared: dict[str, tuple[str, float]] = {}
     for i, sec in enumerate(plan.sections):
         first, longest = shared.get(style_of[i], (prompts.section_beats[i][0], 0.0))
@@ -531,6 +562,7 @@ def generate(
                 backend, beat_prompt, analysis, sec, settings.seed, sr,
                 level_lufs=section_lufs, duck_db=-settings.base_level_in_section_db, label=f"{sec_style} {what}", say=say,
                 song=base, tone=None if remix else tone, drums_only=stems is not None and not remix, gen_seconds=longest,
+                guide=guide,
             )
             if tone is None and not remix:
                 tone = tone_reference(layer.audio, sr, "the first generated beat")
@@ -566,6 +598,7 @@ def generate(
                 level_lufs=ref_lufs - 2, duck_db=0, label="music bed" if bed else "fill", say=say,
                 tone=None if bed else tone,  # a full track isn't shaped like the style's drums
                 drums_only=stems is not None,
+                guide=guide,
             )
         )
         if tone is None and not bed:
@@ -574,9 +607,16 @@ def generate(
         layers[-1].prompt, layers[-1].span, layers[-1].level_lufs = prompts.fill_prompt, (q.start, q.end), ref_lufs - 2
         layers[-1].meta = {**layers[-1].meta, "kind": "fill", "carve": False}
 
+    followed = [l for l in layers if l.meta.get("guide")]
+    if followed:
+        source = "the dancer's hits" if guide["kind"] == "dancer" else "your recorded rhythm"
+        say(f"Rhythm guide: {len(followed)} beat{'s' if len(followed) != 1 else ''} made with Stable Audio "
+            f"audio-to-audio from {source} (strength {guide['strength']:.2f}), so they hit where the guide does.")
+
     progress(0.92, "Mixing and mastering")
     whole = whole_video(analysis, plan.regions)
-    mix, bus, info = mixdown(base, events, layers, stems, plan.regions, whole, settings.master_target, sr)
+    mix, bus, info = mixdown(base, events, layers, stems, plan.regions, whole, settings.master_target, sr,
+                             cuts=freeze_cuts(settings, plan.freezes), cut_style=settings.freeze_cuts)
 
     tag = time.strftime("%H%M%S")
     audio_out = write_wav(analysis.work_dir / f"edited_{tag}.wav", mix, bits=24)
@@ -597,7 +637,7 @@ def generate(
                      blend, warnings)
     sound_info = {sp.id: {"prompt": sp.prompt, "weight": sp.weight, "used_for": sp.used_for} for sp in sounds}
     seed_ = StudioSeed(analysis, settings, base, stems, events, layers, palette, sound_info, ref_lufs,
-                       list(plan.regions), whole, video_out, tone)
+                       list(plan.regions), whole, video_out, tone, list(plan.freezes))
     return GenerateResult(video_out, audio_out, report, events, layers, backend.ledger, generated_out, mixes, info, seed_,
                           warnings)
 
@@ -657,8 +697,12 @@ def _beat_layer(
     tone: ToneRef | None = None,
     drums_only: bool = False,
     gen_seconds: float | None = None,
+    guide: dict | None = None,
 ) -> Layer:
     """Generate a beat at the song's tempo, stretch it to match and lock it onto the song's bars.
+
+    `guide` ({"kind", "recording", "strength"}): generate with audio-to-audio from a rhythm guide
+    instead (see _guided_take), so the beat follows the guide's timing; text-to-audio if that fails.
 
     `drums_only`: over a song, only the beat's drums and percussion are kept (see _keep_drums).
     `gen_seconds`: generate for this long a span (sections in one style share one generation).
@@ -671,6 +715,71 @@ def _beat_layer(
     # The song's exact local tempo around this span (from the tracked beats).
     period, _ = local_beat_line(analysis.grid, span.start, span.end, analysis.tempo)
     bpm = 60.0 / period
+    preroll = min(PREROLL_BEATS * period, MAX_PREROLL)
+    guided = None
+    if guide and guide.get("kind") in ("dancer", "recording"):
+        try:
+            guided = _guided_take(backend, prompt, analysis, span, seed, sr, guide, period, preroll,
+                                  drums_only, label, say)
+        except (StableAudioError, BackendUnsupported, GuideError) as e:
+            say(f"The rhythm guide for {fmt_time(span.start)}-{fmt_time(span.end)} couldn't be used ({e}); "
+                f"that {label} was generated from the prompt alone.")
+    if guided is not None:
+        loop, downbeat, guide_meta = guided
+    else:
+        loop, downbeat = _prompted_take(backend, prompt, analysis, span, seed, sr, period, bpm, preroll, label, say,
+                                        song, drums_only, gen_seconds)
+        guide_meta = {}
+    a = int(round((downbeat - preroll) * sr))
+    audio = loop[a : a + int(round((span.length + preroll) * sr))]
+    if len(audio) < int(round((span.length + preroll) * sr)):  # a short take: silence, not a wrong length
+        audio = _fit_length(audio, int(round((span.length + preroll) * sr)))
+    if tone is not None:  # shaped on the part that's used, not the intro that was skipped
+        audio, _ = match_tone(audio, tone, sr)
+        audio, _ = match_punch(audio, tone, sr)
+    audio = match_loudness(audio, level_lufs, sr)
+    return Layer(start=span.start - preroll, audio=audio, fade_in=preroll, fade_out=min(0.5 * period, 0.3),
+                 duck_db=duck_db, label=label, meta={"preroll": preroll, **guide_meta})
+
+
+def _guided_take(
+    backend: Backend, prompt: str, analysis: Analysis, span: Section, seed: int, sr: int, guide: dict,
+    period: float, preroll: float, drums_only: bool, label: str, say: Callable[[str], None],
+) -> tuple[np.ndarray, float, dict]:
+    """Audio-to-audio from a rhythm guide: (take, where the span's start is in it, layer meta).
+
+    The guide starts a bar before the span (so the groove is going by the one) and is at least as
+    long as Stable Audio's shortest input. The take keeps the guide's timing, so it lines up with
+    the video as the guide does; a fine nudge against the guide's onsets takes out any offset.
+    """
+    lead = min(span.start, BEATS_PER_BAR * period)
+    g0 = span.start - lead
+    g1 = min(g0 + MAX_SECONDS, max(span.end + period, g0 + MIN_INPUT_SECONDS))
+    guide_audio = build_guide(analysis, guide["kind"], guide.get("recording"), g0, g1, sr)
+    digest = hashlib.sha1(guide_audio.tobytes()).hexdigest()[:12]
+    path = write_wav(analysis.work_dir / f"guide_{guide['kind']}_{digest}.wav", guide_audio, sr)
+    strength = float(guide.get("strength", strength_for(0.5)))
+    raw = backend.guided(path, prompt, g1 - g0, strength, seed)
+    if drums_only:
+        raw = _keep_drums(raw, sr, analysis.work_dir, label, say)
+    raw = _fit_length(raw, max(len(raw), len(guide_audio)))
+    seg = guide_audio[int(lead * sr) : int((lead + span.length) * sr)]
+    nudge = nudge_to_song(raw, lead, seg, sr, 0.25 * period)
+    downbeat = lead + (nudge or 0.0)
+    if downbeat < preroll:  # the span starts the video: room for the fade-in before the one
+        raw = np.pad(raw, ((int(round((preroll - downbeat) * sr)), 0), (0, 0)))
+        downbeat = preroll
+    meta = {"guide": str(path), "guide_kind": guide["kind"], "guide_strength": strength,
+            "guide_cfg": dict(guide), "guide_nudge_ms": round(1000 * (nudge or 0.0))}
+    return raw, downbeat, meta
+
+
+def _prompted_take(
+    backend: Backend, prompt: str, analysis: Analysis, span: Section, seed: int, sr: int, period: float, bpm: float,
+    preroll: float, label: str, say: Callable[[str], None], song: np.ndarray | None, drums_only: bool,
+    gen_seconds: float | None,
+) -> tuple[np.ndarray, float]:
+    """Text-to-audio: a loop at the song's tempo, stretched to it, and where its bar to use starts."""
     gen_len = min(MAX_SECONDS, max(span.length, gen_seconds or 0.0) + 4.0)
     raw = backend.loop(prompt, gen_len, bpm, seed)
     if drums_only:
@@ -690,7 +799,6 @@ def _beat_layer(
     loop_period = period if fit.matched else 60.0 / (fit.measured_bpm or bpm)
     first = fit.phase if fit.phase < 0.5 * loop_period else fit.phase - loop_period
     first = max(0.0, first)
-    preroll = min(PREROLL_BEATS * period, MAX_PREROLL)
     total = len(loop) / sr
     bar_starts = first + BEATS_PER_BAR * loop_period * np.arange(8)
     usable = [t for t in bar_starts if t >= preroll and t + span.length <= total]
@@ -700,14 +808,7 @@ def _beat_layer(
         nudge = nudge_to_song(loop, downbeat, song[int(span.start * sr) : int(span.end * sr)], sr, 0.25 * period)
         if nudge is not None and downbeat + nudge >= preroll:
             downbeat += nudge
-    a = int(round((downbeat - preroll) * sr))
-    audio = loop[a : a + int(round((span.length + preroll) * sr))]
-    if tone is not None:  # shaped on the part that's used, not the intro that was skipped
-        audio, _ = match_tone(audio, tone, sr)
-        audio, _ = match_punch(audio, tone, sr)
-    audio = match_loudness(audio, level_lufs, sr)
-    return Layer(start=span.start - preroll, audio=audio, fade_in=preroll, fade_out=min(0.5 * period, 0.3),
-                 duck_db=duck_db, label=label, meta={"preroll": preroll})
+    return loop, downbeat
 
 
 PREROLL_BEATS = 0.25  # a beat fades in over this much of a beat before its bar line...
@@ -871,6 +972,11 @@ def _report(
         + (f"; {sum(a.snapped for a in plan.accents)} nudged onto the beat" if any(a.snapped for a in plan.accents) else ""),
         f"- **Layers:** {', '.join(l.label for l in layers) or 'none'}",
     ]
+    if settings is not None and freeze_cuts(settings, plan.freezes):
+        how = "winds down like a tape stop" if settings.freeze_cuts == "tapestop" else "cuts out"
+        lines.append(f"- **Freezes:** the music {how} on {len(plan.freezes)} "
+                     f"({', '.join(f'{fmt_time(f.start)}-{fmt_time(f.end)}' for f in plan.freezes)}) "
+                     "and comes back, in time, when the dancer moves")
     if blend:
         lines.append(f"- **Blending:** {blend}")
     if prompts is not None:
@@ -930,11 +1036,75 @@ def refusal_warning(when: str | None = None) -> str:
             "track, your own, or one made with Stable Audio.")
 
 
+def rhythm_guide_of(settings: GenerateSettings) -> dict | None:
+    """The rhythm guide the beats follow, as _beat_layer takes it; None when it's off."""
+    if settings.rhythm_guide not in ("dancer", "recording"):
+        return None
+    return {"kind": settings.rhythm_guide, "recording": settings.guide_recording or "",
+            "strength": strength_for(settings.guide_follow)}
+
+
+def guide_preview(analysis: Analysis, settings: GenerateSettings) -> tuple[Path, str]:
+    """The guide for the first section that gets a beat (or fill), as a WAV to listen to, without
+    calling Stable Audio. Returns (path, what it covers)."""
+    guide = rhythm_guide_of(settings)
+    if guide is None:
+        raise GuideError("Choose a rhythm guide first.")
+    plan = plan_generation(analysis, settings)
+    spans = (plan.sections if settings.section_beat else []) + plan.fills
+    span = spans[0] if spans else (plan.regions[0] if plan.regions else Section(0.0, analysis.duration))
+    period, _ = local_beat_line(analysis.grid, span.start, span.end, analysis.tempo)
+    g0 = max(0.0, span.start - BEATS_PER_BAR * period)
+    audio = build_guide(analysis, guide["kind"], guide["recording"], g0, max(span.end, g0 + MIN_INPUT_SECONDS))
+    path = write_wav(analysis.work_dir / f"guide_preview_{time.strftime('%H%M%S')}.wav", audio)
+    return path, f"{fmt_time(g0)}-{fmt_time(span.end)}"
+
+
+def bar_beat(analysis: Analysis, t: float) -> str:
+    """Where `t` falls in the song as bar.beat, the way a DAW counts it ("12.3"; a pickup before
+    the first bar line is bar 0). Empty when there's no beat grid."""
+    grid = np.asarray(analysis.grid, dtype=float)
+    bars = np.asarray(analysis.bars, dtype=float)
+    if len(grid) == 0 or len(bars) == 0:
+        return ""
+    bar = int(np.searchsorted(bars, t + 1e-3, side="right"))  # bar lines at or before t; 0 = pickup
+    if bar == 0:
+        beats_left = int(np.searchsorted(grid, bars[0] - 1e-3) - np.searchsorted(grid, t + 1e-3, side="right"))
+        return f"0.{max(1, BEATS_PER_BAR - beats_left)}"
+    start = bars[bar - 1]
+    beat = int(np.searchsorted(grid, t + 1e-3, side="right") - np.searchsorted(grid, start - 1e-3))
+    return f"{bar}.{min(max(beat, 1), BEATS_PER_BAR)}"
+
+
+def producer_header(analysis: Analysis) -> str:
+    """One line of what a producer checks first: tempo, key, metre, hits, style."""
+    a = analysis
+    parts = [f"{a.tempo:.0f} BPM"]
+    if getattr(a, "key", None):
+        parts.append(a.key)
+    parts += [f"{BEATS_PER_BAR}/4", f"{len(a.hits)} hits"]
+    style = getattr(a, "style", None)
+    if style is not None:
+        parts.append(f"{style.name} ({'set by producer' if style.chosen else 'auto'})")
+    return "### " + " · ".join(parts)
+
+
 def hits_table(analysis: Analysis) -> list[list]:
     return [
-        [fmt_time(h.time), round(h.strength, 2), h.body_part, "music hits here" if h.covered else "gap", "yes" if h.on_beat else ""]
+        [bar_beat(analysis, h.time), fmt_time(h.time), round(h.strength, 2), h.body_part,
+         "music hits here" if h.covered else "gap", "yes" if h.on_beat else ""]
         for h in analysis.hits
     ]
+
+
+def _freeze_line(plan: Plan, settings: GenerateSettings) -> str:
+    spans = ", ".join(f"{fmt_time(f.start)}-{fmt_time(f.end)}" for f in plan.freezes)
+    if not plan.freezes:
+        return "**Freezes:** none held long enough (1.5 beats) to stop the music for"
+    if freeze_cuts(settings, plan.freezes):
+        how = "winds down (tape stop)" if settings.freeze_cuts == "tapestop" else "cuts out"
+        return f"**Freezes:** {spans}: the music {how} there and comes back when the dancer moves"
+    return f"**Freezes:** {spans}: the music plays on (set *When the dancer freezes* to stop it there)"
 
 
 def summary_markdown(analysis: Analysis, settings: GenerateSettings) -> str:
@@ -952,6 +1122,7 @@ def summary_markdown(analysis: Analysis, settings: GenerateSettings) -> str:
         f"**Quiet but moving:** {', '.join(f'{fmt_time(q.start)}-{fmt_time(q.end)}' for q in a.quiet) or 'none'}",
         f"**Sound effects:** {len(plan.accents)} of {plan.candidates} candidate moves get one "
         f"(amount: {settings.sfx_amount}); the rest are left to the music",
+        _freeze_line(plan, settings),
         f"**Generating with the current settings:** about {plan.api_calls} Stable Audio calls "
         f"(~{plan.api_calls * 8} credits, ${plan.api_calls * 0.08:.2f}; repeats come from the cache for free)",
     ]
@@ -984,7 +1155,7 @@ def summary_markdown(analysis: Analysis, settings: GenerateSettings) -> str:
     if guess is not None:
         line = f"**Dance style (detected by AI):** **{guess.name}** · {guess.confidence:.0%} sure"
         if why:
-            line += f" ({why}{'; the song suggests it too' if guess.music_hint else ''})"
+            line += f" ({why})"
         second = guess.runner_up()
         if second and second[1] >= 0.15:
             line += f" · next closest: {PRESETS[second[0]].name} ({second[1]:.0%})"
@@ -1010,4 +1181,4 @@ def summary_markdown(analysis: Analysis, settings: GenerateSettings) -> str:
         lines.insert(1, f"**Editing only:** {format_sections(plan.regions)} (everything else keeps the original audio)")
     if a.music.silent:
         lines.insert(1, "**No music in this video:** the whole dance will get a generated track.")
-    return "\n\n".join(lines)
+    return producer_header(a) + "\n\n" + "\n\n".join(lines)

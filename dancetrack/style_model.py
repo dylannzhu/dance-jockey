@@ -1,12 +1,11 @@
 """The trained dance-style classifier (see scripts/train_style_model.py).
 
-Trained on AIST++ (google.github.io/aistplusplus_dataset): 1,408 dances by 30 professional dancers
-in 10 street styles, as 3D keypoints. Each dance is filmed by a virtual camera from several angles,
-run through the same motion analysis as an uploaded video, and cut into stretches; the model learns
-the style from the same movement features the app measures (arm vs leg share, hands near the face,
-torso tilt, hip height, energy, hits, forearm spin).
-
-AIST++ has no vogue: vogue is scored by the hand-made profile in style_detect.py and merged in there.
+Trained on real video: the AIST Dance Video Database (https://aistdancedb.ongaaccel.jp; breaking,
+popping, hip-hop, house, waacking and krump by professional dancers, filmed by real cameras) plus
+openly licensed clips that add vogue and real-world waacking. Every video is tracked and analysed exactly as an upload is,
+cut into stretches, and the model learns the style from the movement features the app measures
+(arm vs leg share, hands near the face, torso tilt, hip height, energy, hits, forearm spin, footwork,
+bounce, isolations). The music plays no part.
 """
 
 from __future__ import annotations

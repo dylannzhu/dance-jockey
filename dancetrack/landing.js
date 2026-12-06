@@ -44,7 +44,7 @@ if (!window.__dtLanding) {
         "</button>" +
         '<div class="dt-card-foot">' +
           '<h1 class="dt-title">DanceTrack<br>Editor</h1>' +
-          '<p class="dt-desc">Drop in a dance video • AI reads every move and the style • Stable Audio 3 re-scores the track so each hit lands</p>' +
+          '<p class="dt-desc">Show mixes for dance, in minutes • Every hit scored in the song's key and tempo • Stems, kit and MIDI straight into your DAW</p>' +
         "</div>" +
       "</div>" +
     "</section>"

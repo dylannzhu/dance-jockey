@@ -13,12 +13,17 @@ import gradio as gr
 from dancetrack.config import OUTPUT_DIR, stability_api_key
 from dancetrack.media import MediaError
 from dancetrack.motion import NoDancerError
-from dancetrack.pipeline import GenerateSettings, analyze, generate, hits_table, set_style, summary_markdown
+from dancetrack.pipeline import (
+    GenerateSettings, analyze, edit_regions, freeze_spans, generate, guide_preview, hits_table, set_style,
+    summary_markdown,
+)
+from dancetrack.rhythm_guide import GuideError
 from dancetrack.plotting import timeline_figure
 from dancetrack.sections import intersect_sections, parse_sections
 from dancetrack.stable_audio import StableAudioError
 from dancetrack.styles import PRESETS
 from dancetrack import studio
+from dancetrack.daw_export import export_daw, export_midi
 from dancetrack.theme import HEADER_HTML, css, theme
 
 HAS_KEY = stability_api_key() is not None
@@ -42,7 +47,8 @@ FONTS_HEAD = (
 def build_settings(analysis, extra, edit_text, sfx_mode, sfx_level, section_beat, base_level,
                    fill_quiet, inpaint, backend, seed, separate_stems=True, stem_mode="auto",
                    vocals_db=0, drums_db=-12, bass_db=-6, other_db=-4, master_target="stage",
-                   sfx_amount="balanced") -> GenerateSettings:
+                   sfx_amount="balanced", freeze_cuts="off", rhythm_guide="off", guide_rec=None,
+                   guide_follow=0.5) -> GenerateSettings:
     try:
         edit_regions = parse_sections(edit_text, analysis.duration)
     except ValueError as e:
@@ -59,6 +65,7 @@ def build_settings(analysis, extra, edit_text, sfx_mode, sfx_level, section_beat
         section_beat=bool(section_beat),
         base_level_in_section_db=float(base_level),
         fill_quiet=bool(fill_quiet),
+        freeze_cuts=freeze_cuts or "off",
         inpaint=bool(inpaint),
         backend=backend,
         seed=int(seed or 0),
@@ -66,7 +73,17 @@ def build_settings(analysis, extra, edit_text, sfx_mode, sfx_level, section_beat
         stem_mode=stem_mode,
         stem_levels_db={"vocals": float(vocals_db), "drums": float(drums_db), "bass": float(bass_db), "other": float(other_db)},
         master_target=None if master_target == "off" else master_target,
+        rhythm_guide=rhythm_guide or "off",
+        guide_recording=guide_rec or "",
+        guide_follow=float(guide_follow if guide_follow is not None else 0.5),
     )
+
+
+def figure(analysis, settings, events=None):
+    """The timeline: music, dance, hits, style sections and the freezes the music can stop for."""
+    freezes = freeze_spans(analysis, edit_regions(analysis, settings))
+    return timeline_figure(analysis, settings.sections, events, edit_regions=settings.edit_regions,
+                           freezes=freezes, freeze_cuts=settings.freeze_cuts != "off")
 
 
 def run_analysis(video, extra, sensitivity, style_pick, progress):
@@ -95,7 +112,7 @@ def on_analyze(video, extra, sensitivity, style_pick, *gen_args, progress=gr.Pro
         return None, None, "", None, gr.update(choices=style_choices(), value="auto")
     analysis = run_analysis(video, extra, sensitivity, style_pick, progress)
     settings = build_settings(analysis, extra, *gen_args)
-    fig = timeline_figure(analysis, settings.sections, edit_regions=settings.edit_regions)
+    fig = figure(analysis, settings)
     return (analysis, fig, summary_markdown(analysis, settings), hits_table(analysis),
             gr.update(choices=style_choices(analysis), value=style_pick))
 
@@ -125,7 +142,7 @@ def on_settings_change(analysis, extra, *gen_args):
     except gr.Error as e:
         gr.Warning(str(e))
         return gr.skip(), gr.skip()
-    fig = timeline_figure(analysis, settings.sections, edit_regions=settings.edit_regions)
+    fig = figure(analysis, settings)
     return fig, summary_markdown(analysis, settings)
 
 
@@ -141,13 +158,32 @@ def on_generate(analysis, video, sensitivity, style_pick, extra, *gen_args, prog
         raise gr.Error(str(e)) from None
     for warning in result.warnings:  # e.g. Stability AI refused the song for inpainting
         gr.Warning(warning.replace("**", ""), duration=None)  # stays up until closed
-    fig = timeline_figure(analysis, settings.sections, result.events, edit_regions=settings.edit_regions)
+    fig = figure(analysis, settings, result.events)
     generated = str(result.generated_path) if result.generated_path else None
     session = studio.create_session(result.studio)
     report = result.report + "\n\n> 🎛️ **Open the Studio tab** to edit every sound, beat and fill clip by clip."
     studio_value = json.dumps(studio.state(session))
+    try:
+        midi = export_midi(session)["midi"]
+    except Exception:  # noqa: BLE001 - the MIDI is a bonus: never lose a finished track over it
+        midi = None
     return (analysis, summary_markdown(analysis, settings), hits_table(analysis), str(result.video_path),
-            str(result.audio_path), generated, fig, report, studio_value, session.id)
+            str(result.audio_path), generated, fig, report, studio_value, session.id,
+            gr.update(value=midi, visible=midi is not None),
+            gr.update(value=guide) if (guide := next((l.meta["guide"] for l in result.layers if l.meta.get("guide")), None))
+            else gr.skip())
+
+
+def on_guide_preview(analysis, extra, *gen_args):
+    """Build the rhythm guide for the first section and play it: no Stable Audio call, no credits."""
+    if analysis is None:
+        raise gr.Error("Upload a dance video first.")
+    settings = build_settings(analysis, extra, *gen_args)
+    try:
+        path, span = guide_preview(analysis, settings)
+    except GuideError as e:
+        raise gr.Error(str(e)) from None
+    return gr.update(value=str(path), label=f"Rhythm guide, {span} (what Stable Audio hears)")
 
 
 def studio_edit(payload: dict) -> dict:
@@ -161,13 +197,36 @@ def studio_edit(payload: dict) -> dict:
 
 def on_studio_export(sid, progress=gr.Progress()):
     if not sid:
-        raise gr.Error("Generate a soundtrack first, then edit it in the studio.")
+        raise gr.Error("Generate a draft first, then edit it in the studio.")
     progress(0.1, desc="Mixing and mastering")
     try:
         out = studio.export(studio.get_session(sid))
     except (studio.StudioError, MediaError) as e:
         raise gr.Error(str(e)) from None
     return out["video"], out["audio"], out["generated"], out["report"]
+
+
+def on_midi_export(sid):
+    """The dancer's hits, the sound effects and the clip arrangement as a MIDI file, after the studio edits."""
+    if not sid:
+        raise gr.Error("Generate a draft first, then export it from the studio.")
+    try:
+        out = export_midi(studio.get_session(sid))
+    except (studio.StudioError, MediaError) as e:
+        raise gr.Error(str(e)) from None
+    return gr.update(value=out["midi"], visible=True), out["report"]
+
+
+def on_daw_export(sid, progress=gr.Progress()):
+    """Every track, the kit, the hits as MIDI and the prompts, zipped for Ableton / Logic / FL."""
+    if not sid:
+        raise gr.Error("Generate a draft first, then export it from the studio.")
+    progress(0.1, desc="Rendering each track for your DAW")
+    try:
+        out = export_daw(studio.get_session(sid))
+    except (studio.StudioError, MediaError) as e:
+        raise gr.Error(str(e)) from None
+    return gr.update(value=out["zip"], visible=True), out["report"]
 
 
 with gr.Blocks(title="DanceTrack Editor") as demo:
@@ -180,7 +239,7 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
 
             with gr.Row():
                 with gr.Column(scale=2):
-                    video_in = gr.Video(label="1 · Dance video", sources=["upload"], elem_id="dt-video-in")
+                    video_in = gr.Video(label="1 · Reference video (the dance is your brief)", sources=["upload"], elem_id="dt-video-in")
                     extra = gr.Textbox(
                         label="Music notes (optional)",
                         placeholder="e.g. dark and cinematic, heavy 808s",
@@ -205,7 +264,34 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                 )
                 whole_btn = gr.Button("Edit whole video", scale=1)
 
-            with gr.Accordion("Generation settings", open=True):
+            with gr.Group():
+                gr.Markdown(
+                    "**3 · Rhythm guide** (Stable Audio 3 audio-to-audio). Give Stable Audio a rough rhythm and the "
+                    "beats it makes hit where the rhythm does: the movement shapes the music directly, not just its "
+                    "description.",
+                    elem_classes="guide-intro",
+                )
+                with gr.Row():
+                    rhythm_guide = gr.Radio(
+                        [("Off: from the prompt only", "off"), ("The dancer's hits", "dancer"),
+                         ("Your recorded rhythm", "recording")],
+                        value="off", label="Beats follow", scale=2,
+                    )
+                    guide_follow = gr.Slider(
+                        0, 1, value=0.5, step=0.05, label="How tightly", scale=2,
+                        info="Tight keeps more of the guide's rhythm (and a little of its sound); loose gives "
+                             "Stable Audio more freedom.",
+                    )
+                guide_rec = gr.Audio(
+                    sources=["microphone", "upload"], type="filepath", visible=False,
+                    label="Your rhythm: beatbox, clap or tap a bar or two. It's fitted to the song's tempo and looped from the bar line.",
+                )
+                with gr.Row():
+                    guide_btn = gr.Button("Hear the guide (free, no Stable Audio call)", scale=1)
+                    guide_audio = gr.Audio(label="Rhythm guide (what Stable Audio hears)", type="filepath",
+                                           interactive=False, scale=3)
+
+            with gr.Accordion("Generation settings", open=False):
                 with gr.Row():
                     backend = gr.Radio(
                         [("Stable Audio 3 API", "stability"), ("Offline demo sounds (no credits)", "offline")],
@@ -218,19 +304,26 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                     sfx_mode = gr.Radio(
                         [("Fill gaps + sections", "gaps"), ("Every hit", "all"), ("Sections only", "sections"), ("No SFX", "off")],
                         value="gaps",
-                        label="Which hits get sound effects",
+                        label="Accents: which hits get a sound",
                     )
                     sfx_amount = gr.Radio(
                         [("Minimal", "minimal"), ("Balanced", "balanced"), ("Busy", "busy")],
                         value="balanced",
-                        label="How many sound effects",
+                        label="Accent density",
                         info="Only the strongest moves get one, spaced out so they land. Not every move needs a sound.",
                     )
-                    sfx_level = gr.Slider(-18, 6, value=-4, step=1, label="SFX level (dB vs the music)")
+                    sfx_level = gr.Slider(-18, 6, value=-4, step=1, label="Accent level (dB vs the song)")
                 with gr.Row():
                     section_beat = gr.Checkbox(value=True, label="Generate a style beat for each section")
                     base_level = gr.Slider(-30, 0, value=-9, step=1, label="Original track inside sections (dB)",
                                            info="Used when stem separation is off: the whole song goes down by this much.")
+                with gr.Row():
+                    freeze_cuts = gr.Radio(
+                        [("Music plays on", "off"), ("Music cuts out", "cut"), ("Tape stop", "tapestop")],
+                        value="off",
+                        label="When the dancer freezes",
+                        info="The music stops while the dancer holds a freeze and comes back, in time, when they move.",
+                    )
                 with gr.Row():
                     fill_quiet = gr.Checkbox(value=True, label="Fill quiet parts where the dancer keeps moving")
                     inpaint = gr.Checkbox(
@@ -238,7 +331,7 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                         label="Restyle sections by inpainting the song (royalty-free tracks only)",
                     )
 
-            with gr.Accordion("Mix & master", open=True):
+            with gr.Accordion("Mix & master", open=False):
                 with gr.Row():
                     separate_stems = gr.Checkbox(
                         value=True,
@@ -266,17 +359,18 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                 )
             stem_mode.change(lambda m: gr.update(visible=m == "manual"), inputs=stem_mode, outputs=manual_row)
 
-            generate_btn = gr.Button("Generate soundtrack", variant="primary", elem_classes="action-btn")
+            generate_btn = gr.Button("Generate draft", variant="primary", elem_classes="action-btn")
 
             with gr.Row():
                 video_out = gr.Video(label="Result")
                 with gr.Column():
                     audio_out = gr.Audio(label="Edited track (24-bit WAV)", type="filepath")
-                    generated_out = gr.Audio(label="Generated audio only (for the sound desk)", type="filepath")
+                    generated_out = gr.Audio(label="Generated layer only (stem)", type="filepath")
+                    midi_out = gr.File(label="MIDI: the dancer's hits + sounds, to remix in your DAW", visible=False)
             report = gr.Markdown()
 
             with gr.Accordion("Detected hits", open=False):
-                hits_df = gr.Dataframe(headers=["Time", "Strength", "Body part", "Music", "On beat"], interactive=False)
+                hits_df = gr.Dataframe(headers=["Bar.beat", "Time", "Strength", "Body part", "Music", "On beat"], interactive=False)
 
 
         with gr.Tab("Studio", id="studio"):
@@ -285,7 +379,10 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                 "Move, split, trim, copy and paste clips, drag each clip's volume line and fades, mute or solo tracks, swap sounds, "
                 "rewrite a prompt and get a new take from Stable Audio: the preview mix updates after each edit. Right-click "
                 "a clip for every option. In **✨ Create**, prompt Stable Audio 3 for any new sound and drag it straight onto the "
-                "timeline. **Export** renders the mastered track and video.",
+                "timeline. **Export mix & video** renders the mastered track and video; **Download MIDI** gives the dancer's hits, the sounds "
+                "and the clip arrangement as MIDI, edits included, to play with your own sounds; **Export for DAW** gives you every track "
+                "as its own WAV from 0:00, the one-shot kit, a MIDI file of the dancer's hits and every prompt, "
+                "to finish the track in Ableton, Logic or FL.",
                 elem_classes="studio-intro",
             )
             studio_view = gr.HTML(
@@ -297,16 +394,25 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                 padding=False,
                 container=False,
             )
-            export_btn = gr.Button("Export mix & video", variant="primary", elem_classes="action-btn")
+            with gr.Row():
+                export_btn = gr.Button("Export mix & video", variant="primary", elem_classes="action-btn")
+                midi_btn = gr.Button("Download MIDI", variant="secondary", elem_classes="action-btn")
+                daw_btn = gr.Button("Export for DAW (stems + MIDI + kit)", variant="primary", elem_classes="action-btn")
+            with gr.Row():
+                midi_file = gr.File(label="MIDI (hits, sounds, clips)", visible=False)
+                daw_file = gr.File(label="DAW project (zip)", visible=False)
             with gr.Row():
                 studio_video = gr.Video(label="Studio export")
                 with gr.Column():
                     studio_audio = gr.Audio(label="Mastered track (24-bit WAV)", type="filepath")
-                    studio_generated = gr.Audio(label="Generated audio only", type="filepath")
+                    studio_generated = gr.Audio(label="Generated layer only (stem)", type="filepath")
             studio_report = gr.Markdown()
 
     gen_args = [edit_box, sfx_mode, sfx_level, section_beat, base_level, fill_quiet, inpaint, backend, seed,
-                separate_stems, stem_mode, vocals_db, drums_db, bass_db, other_db, master_target, sfx_amount]
+                separate_stems, stem_mode, vocals_db, drums_db, bass_db, other_db, master_target, sfx_amount,
+                freeze_cuts, rhythm_guide, guide_rec, guide_follow]
+    rhythm_guide.change(lambda k: gr.update(visible=k == "recording"), inputs=rhythm_guide, outputs=guide_rec)
+    guide_btn.click(on_guide_preview, inputs=[analysis_state, extra, *gen_args], outputs=guide_audio)
 
     # The dance is analysed as soon as it's uploaded; there's no separate button for it.
     analyze_io = dict(inputs=[video_in, extra, sensitivity, style_pick, *gen_args],
@@ -321,7 +427,8 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
         outputs=[analysis_state, timeline, summary],
     )
     gr.on(
-        [edit_box.submit, edit_box.blur, sfx_mode.change, sfx_amount.change, section_beat.change, fill_quiet.change, inpaint.change],
+        [edit_box.submit, edit_box.blur, sfx_mode.change, sfx_amount.change, section_beat.change, fill_quiet.change, inpaint.change,
+         freeze_cuts.change],
         on_settings_change,
         inputs=[analysis_state, extra, *gen_args],
         outputs=[timeline, summary],
@@ -335,8 +442,10 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
         on_generate,
         inputs=[analysis_state, video_in, sensitivity, style_pick, extra, *gen_args],
         outputs=[analysis_state, summary, hits_df, video_out, audio_out, generated_out, timeline, report, studio_view,
-                 studio_sid],
+                 studio_sid, midi_out, guide_audio],
     )
+    midi_btn.click(on_midi_export, inputs=[studio_sid], outputs=[midi_file, studio_report])
+    daw_btn.click(on_daw_export, inputs=[studio_sid], outputs=[daw_file, studio_report])
     export_btn.click(
         on_studio_export,
         inputs=[studio_sid],

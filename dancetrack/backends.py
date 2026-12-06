@@ -57,6 +57,10 @@ class Backend:
     def inpaint(self, audio_path: Path, prompt: str, mask_start: float, mask_end: float, seed: int) -> np.ndarray:
         raise BackendUnsupported(f"{self.name} can't inpaint.")
 
+    def guided(self, guide_path: Path, prompt: str, duration: float, strength: float, seed: int) -> np.ndarray:
+        """Audio-to-audio: new music that keeps the timing of the rhythm guide."""
+        raise BackendUnsupported(f"{self.name} can't follow a rhythm guide.")
+
 
 class StabilityBackend(Backend):
     def __init__(self, api_key: str, log: Callable[[str], None] | None = None):
@@ -79,6 +83,11 @@ class StabilityBackend(Backend):
     def inpaint(self, audio_path, prompt, mask_start, mask_end, seed):
         res = self.client.inpaint(audio_path, prompt, mask_start, mask_end, seed=seed)
         self._record("inpaint", prompt, mask_end - mask_start, res.cached)
+        return load_audio(res.path)
+
+    def guided(self, guide_path, prompt, duration, strength, seed):
+        res = self.client.audio_to_audio(guide_path, prompt, strength=strength, duration=duration, seed=seed)
+        self._record("beat (audio-to-audio, rhythm guide)", prompt, duration, res.cached)
         return load_audio(res.path)
 
 
@@ -121,6 +130,26 @@ class OfflineBackend(Backend):
             t += beat
             i += 1
         self.ledger.append(LedgerEntry("beat", prompt, duration, False, 0))
+        return _stereo(out / (np.abs(out).max() + 1e-9) * 0.8, rng)
+
+    def guided(self, guide_path, prompt, duration, strength, seed):
+        """Re-voices the guide's hits with the offline kit (kick under low hits, clap over the rest)
+        and adds a hat on every onset, so the timing comes through as it would from Stable Audio."""
+        import librosa
+
+        rng = self._rng(seed, "guided")
+        guide = load_audio(guide_path, self.sr).mean(axis=1)
+        n = int(duration * self.sr)
+        out = np.zeros(n, np.float32)
+        onsets = librosa.onset.onset_detect(y=guide, sr=self.sr, units="samples", backtrack=False)
+        kick, clap, hat = self._kick(rng), self._clap(rng) * 0.6, self._hat(rng) * 0.3
+        lows = sosfilt(butter(2, 150, "lowpass", fs=self.sr, output="sos"), guide)
+        for i in onsets:
+            w = slice(i, min(len(guide), i + int(0.03 * self.sr)))
+            low = np.abs(lows[w]).max() > 0.5 * np.abs(guide[w]).max()
+            _add(out, kick if low else clap, int(i))
+            _add(out, hat, int(i))
+        self.ledger.append(LedgerEntry("beat (audio-to-audio, rhythm guide)", prompt, duration, False, 0))
         return _stereo(out / (np.abs(out).max() + 1e-9) * 0.8, rng)
 
     # --- drum voices ---------------------------------------------------------

@@ -16,6 +16,7 @@ C_COVERED = "#34D399"  # hit the music already accents
 C_SECTION = "#9B6BFF"
 C_QUIET = "#4D9FFF"
 C_SFX = "#F0479A"
+C_FREEZE = "#7FE3F0"  # a held freeze
 C_LINE = SAND
 
 
@@ -24,6 +25,8 @@ def timeline_figure(
     sections: list[Section] | None = None,
     events: list[SfxEvent] | None = None,
     edit_regions: list[Section] | None = None,
+    freezes: list[Section] | None = None,
+    freeze_cuts: bool = False,
 ) -> Figure:
     a = analysis
     sections = a.suggestions if sections is None else sections
@@ -65,6 +68,12 @@ def timeline_figure(
         for ax in (ax_music, ax_dance):
             ax.axvspan(s.start, s.end, color=C_SECTION, alpha=0.18, linewidth=0)
 
+    for f in freezes or []:
+        if freeze_cuts:  # the music stops here: show it gone
+            ax_music.axvspan(f.start, f.end, color=SLATE, alpha=0.9, linewidth=0, zorder=2)
+        for ax in (ax_music, ax_dance):
+            ax.axvspan(f.start, f.end, facecolor="none", edgecolor=C_FREEZE, hatch="///", linewidth=0, zorder=2)
+
     locked = _outside(edit_regions or [], a.duration)
     for start, end in locked:
         for ax in (ax_music, ax_dance):
@@ -76,6 +85,9 @@ def timeline_figure(
         Patch(color=C_SECTION, alpha=0.35, label="Style section"),
         Patch(color=C_QUIET, alpha=0.3, label="Quiet but moving"),
     ]
+    if freezes:
+        legend.append(Patch(facecolor="none", edgecolor=C_FREEZE, hatch="///",
+                            label="Freeze: music cuts" if freeze_cuts else "Freeze"))
     if locked:
         legend.append(Patch(color=INK, alpha=0.9, label="Not edited"))
     if events:

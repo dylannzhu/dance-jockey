@@ -27,7 +27,9 @@ from .media import mux_video, write_wav
 from .mixer import Layer, SfxEvent, _fade_shape, attack_time, db_to_gain
 from .music import fit_loop_to_tempo
 from .prompt_formula import tidy_free_text
-from .pipeline import StudioSeed, _beat_layer, _fit_section, _follow_song, _highpass, _inpaint_layer, make_sound, mixdown
+from .pipeline import (
+    StudioSeed, _beat_layer, _fit_section, _follow_song, _highpass, _inpaint_layer, freeze_cuts, make_sound, mixdown,
+)
 from .sections import Section, fmt_time
 from .stable_audio import StableAudioError
 from .styles import SOUND_WEIGHTS
@@ -207,6 +209,12 @@ def _audible(s: Session) -> dict[str, bool]:
 
 
 def build_mix_inputs(s: Session) -> tuple[list[SfxEvent], list[Layer], dict[str, float]]:
+    events, lane_layers, track_db = mix_parts(s)
+    return events, [layer for _, layer in lane_layers], track_db
+
+
+def mix_parts(s: Session) -> tuple[list[SfxEvent], list[tuple[str, Layer]], dict[str, float]]:
+    """Like build_mix_inputs, but each layer comes with the track it's on (for the DAW export)."""
     audible = _audible(s)
     gains = {t.id: t.gain_db for t in s.tracks}
     events, layers = [], []
@@ -229,8 +237,8 @@ def build_mix_inputs(s: Session) -> tuple[list[SfxEvent], list[Layer], dict[str,
             role = SOUND_WEIGHTS[s.sounds[c.sound_id]["weight"]]["role"]
             events.append(SfxEvent(start, audio, c.gain_db + gains["sfx"], role, c.sound_id, c.variant))
         else:
-            layers.append(replace(c.layer, audio=audio, start=c.start, gain_db=c.gain_db + gains[c.track],
-                                  fade_in=max(fade_in, declick), fade_out=max(fade_out, declick)))
+            layers.append((c.track, replace(c.layer, audio=audio, start=c.start, gain_db=c.gain_db + gains[c.track],
+                                  fade_in=max(fade_in, declick), fade_out=max(fade_out, declick))))
     track_db = {}
     for t in s.tracks:
         if t.id.startswith("orig:"):
@@ -243,7 +251,8 @@ def render_preview(s: Session) -> Path:
     seed = s.seed
     events, layers, track_db = build_mix_inputs(s)
     mix, _, _ = mixdown(seed.base, events, layers, seed.stems, seed.regions, seed.whole, None,
-                        SAMPLE_RATE, track_db=track_db, preview=True)
+                        SAMPLE_RATE, track_db=track_db, preview=True,
+                        cuts=freeze_cuts(seed.settings, seed.freezes), cut_style=seed.settings.freeze_cuts)
     s.version += 1
     path = write_wav(s.dir / f"preview_{s.version}.wav", mix)
     old, s.preview = s.preview, path
@@ -258,7 +267,8 @@ def export(s: Session) -> dict:
     with s.lock:
         events, layers, track_db = build_mix_inputs(s)
         mix, bus, info = mixdown(seed.base, events, layers, seed.stems, seed.regions, seed.whole,
-                                 seed.settings.master_target, SAMPLE_RATE, track_db=track_db)
+                                 seed.settings.master_target, SAMPLE_RATE, track_db=track_db,
+                                 cuts=freeze_cuts(seed.settings, seed.freezes), cut_style=seed.settings.freeze_cuts)
     tag = time.strftime("%H%M%S")
     audio = write_wav(s.dir / f"studio_mix_{tag}.wav", mix, bits=24)
     generated = write_wav(s.dir / f"studio_generated_only_{tag}.wav", bus, bits=24)
@@ -657,7 +667,8 @@ def _regen_layer(s: Session, c: Clip, prompt: str) -> None:
                           duck_db=layer.duck_db, label=layer.label, say=notes.append,
                           song=seed.base if kind == "beat" else None,
                           tone=None if (remix or (kind == "fill" and analysis.music.silent)) else seed.tone,
-                          drums_only=seed.stems is not None and not remix)
+                          drums_only=seed.stems is not None and not remix,
+                          guide=layer.meta.get("guide_cfg"))  # a new take follows the same rhythm guide
         new.audio = polish_generated(new.audio, SAMPLE_RATE, carve_vocals=bool(layer.meta.get("carve")))
     audio = new.audio
     if kind == "beat" and not analysis.music.silent:

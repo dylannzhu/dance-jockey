@@ -114,6 +114,21 @@ The writer starts from that vocabulary and fits each sound to the song's genre, 
 when the sound is tonal. A hip-hop routine to a hip-hop song gets hip-hop hits that sit in that
 production. Every prompt can be rewritten and re-generated clip by clip in the **Studio** tab.
 
+### MIDI for producers
+
+Every generated track comes with a MIDI file (under the result, and **Download MIDI** in the Studio
+to include your edits), to remix the dance with your own sounds:
+
+| MIDI track | What's on it |
+|---|---|
+| Dancer hits | every move the dancer hits, exactly when it lands, on a General MIDI drum map (drops on the kick, arm strikes on the snare, turns on a crash); velocity = how hard it hits; each note named with its move |
+| Dancer hits (on the grid) | the same, snapped to the song's 16th notes |
+| Sound effects (Kit) | the sound effects as placed (one note per kit sound from C3, velocity from the clip's volume) |
+| Style beats / Fills / Your sounds (clips) | one note per clip, as long as the clip, to trigger your own loops on the same arrangement |
+
+It carries the tempo, 4/4 and a marker at each style section; 0:00 is the start of the video, so it
+lines up with the exported audio. **Export for DAW** adds the stems and the kit's samples.
+
 ### Style sections: the song switches to the dance's style
 
 Where a style is danced, the song turns into that style, the way a crew's show edit does it: a
@@ -268,6 +283,33 @@ moments an audience would point at:
 **How many sound effects** sets the amount: *Minimal* (≈5 on that clip), *Balanced* (≈9, the
 default) or *Busy* (≈20).
 
+### Freezes stop the music
+
+In a crew's show mix, the music cuts out when the dancers hit a freeze and slams back in when they
+move. **When the dancer freezes** does that edit automatically, so the dancer's body controls the
+track itself and not only the sounds on top of it:
+- *Music plays on* (default) leaves the song alone.
+- *Music cuts out* lets the hit land, then drops the music 40 ms later.
+- *Tape stop* winds the music down from the hit, slower and lower, like a turntable losing power.
+
+The music keeps running underneath while it's silent, so it comes back exactly where the dance is.
+Only the music stops: the song and the generated beats. Sound effects still play, so a hit lands
+into the silence. Studio previews and exports keep the cuts.
+
+A freeze is a hit the dancer stops dead on and holds for at least 1.5 beats
+(`find_freezes` in [motion.py](dancetrack/motion.py)):
+- **Stillness is relative to the dancer.** Pose-tracker jitter never lets the measured speed reach
+  zero, so "still" means slower than a quarter of the dancer's fast moves, or slower than they move
+  a quarter of the time, whichever is higher.
+- **Shorter holds don't count.** They're usually poses the dancer moves through, and cutting the
+  music on each would chop the song up.
+- **A hold longer than 8 beats isn't a freeze mid-video,** unless it runs to the end of the video
+  as a final pose. It's someone standing around.
+- **Tracker switches are skipped.** If the tracker switches person during a hold, it may be
+  following a bystander standing still, so that hold is skipped.
+
+Freezes show as hatched bands on the timeline, and the plan lists them before you generate.
+
 ### Keeping the vocal, losing the clash (auto-mix)
 
 Before mixing, the original song is split into **vocals, drums, bass and other** with
@@ -351,43 +393,47 @@ joint glitches are filtered out, and hits that rely on frames where no pose was 
 
 ### Style detection
 
-**Which style is it?** [style_detect.py](dancetrack/style_detect.py) gives each style a *movement
-profile*: the typical value and spread of features measured from the pose track (how arm- or
-leg-led the dance is, how often the hands frame the face, torso tilt, how low the hips go, energy,
-how many hits and how hard, and how fast the forearms rotate). The dance is scored against every profile, and the closest wins; the
-song's AI-listening genre (e.g. breakbeat, electro, house, disco) can tip a close call but never outweighs
-the movement. The summary shows the style, how sure it is, the features that decided it and the
-runner-up. It's hand-calibrated rather than trained on labelled dance data, so treat close calls
-(a low percentage) with care.
+**Which style is it?** Decided from the moves alone. The music plays no part, because the app may
+restyle the music to fit the dance. [style_model.py](dancetrack/style_model.py) is a classifier
+trained on real video, every clip run through the app's own pose tracker and motion analysis, so it
+learns from exactly the features an upload gives (arm vs leg share, hands near the face, torso tilt,
+hip height, energy, hits, forearm spin, footwork, bounce, isolations):
 
-**Trained second opinion.** [style_model.py](dancetrack/style_model.py) is a classifier trained
-on [AIST++](https://google.github.io/aistplusplus_dataset/): 985 dances by 21 professional dancers
-in breaking, popping, hip-hop, house, waacking and krump, as 3D keypoints. Each dance is filmed by a
-virtual camera from three angles and run through the app's own motion analysis, so the model learns
-from the same 50 features an upload gives. It's **79% right on 12-second stretches by dancers it
-never saw** (krump and waacking 92%, breaking 83%; house is its weak spot, often taken for hip-hop).
-The summary shows whether it agrees with the profiles. It doesn't decide, for two measured reasons:
-AIST++ has no vogue (and the vogue profile, used as a stand-in, also matched about 40% of the
-pro krump, waacking and hip-hop dances), and studio motion capture doesn't fully carry over to phone
-video (it calls a real waacking clip krump). Training it on phone clips, vogue included, is the next
-step. Retrain with `python scripts/train_style_model.py` after downloading
-[keypoints3d.zip](https://github.com/google/aistplusplus_dataset/releases/download/v1.0/keypoints3d.zip)
-(834 MB) into `cache/aist/`. AIST++ is for research use; check its terms before any commercial use.
+- the [AIST Dance Video Database](https://aistdancedb.ongaaccel.jp): breaking, popping, hip-hop,
+  house, waacking and krump by 21 professional dancers, filmed by real cameras (1,123 videos: up to 3 camera angles per routine);
+- openly licensed real clips (Wikimedia Commons, Mixkit) that add vogue, a real waacking clip and
+  phone-style footage. Each is checked with the tracked skeleton drawn on, and left out
+  ([eval/exclude.txt](eval/exclude.txt)) when the tracker follows someone other than the dancer.
+
+The summary shows the style, how sure it is, the movement that sets it apart, and the runner-up.
+[style_detect.py](dancetrack/style_detect.py) also keeps hand-made *movement profiles* per style:
+they put a decision into words, and decide only if no trained model is installed.
+
+Retrain with `python scripts/fetch_aist_videos.py` (downloads and tracks the AIST videos, keeping
+only the pose tracks) then `python scripts/train_style_model.py`. We have used the AIST Dance Video
+Database (https://aistdancedb.ongaaccel.jp). It is free for research once you've filled in its
+application form; any product or service built on it needs a commercial licence from AIST, and
+its videos must not be redistributed.
 
 **Waacking** is told apart from vogue (both are arm-led and frame the face) by its whips: the
 forearms spin round fast, about 7 radians per second on average over a waacking clip against 4-5
-for vogue. Its profile is calibrated on one clip, [Waacking.ogv](https://commons.wikimedia.org/wiki/File:Waacking.ogv)
-(JA'KNOWS, CC BY 3.0), so more waacking footage would make it more reliable. Its beat is 1970s disco
+for vogue. The trained model learns waacking from 159 AIST videos and one real clip,
+[Waacking.ogv](https://commons.wikimedia.org/wiki/File:Waacking.ogv) (JA'KNOWS, CC BY 3.0), which also
+calibrates its profile; more waacking footage would make both more reliable. Its beat is 1970s disco
 and funk: four-on-the-floor, slap bass, string and brass stabs, claps.
 
-**How accurate is it?** Tested on 35 real clips it was never tuned on, checked by eye: openly
-licensed footage from Wikimedia Commons and Mixkit (`python scripts/fetch_eval_clips.py`, then
-`python scripts/eval_style.py --sheets`; sources and licences in `eval/clips/sources.csv`).
-Breaking is right about 9 times in 10, and vogue half the time: its floor work (dips, spins) is
-read as breaking. The few hip-hop and popping clips mostly went wrong, and there was no free footage
-of krump, waacking or house to test. So the app says when it isn't sure: under 60% confidence, or
-when the trained model disagrees, it asks you to check the **Dance style** pick. Of the guesses it
-was sure about, 91% were right; of the ones it flagged, 17%.
+**How accurate is it?** Measured only on dances the model never trained on:
+
+| Held out | Right | Notes |
+|---|---|---|
+| 78 real clips (clips likely to show the same dancers held out together) | 61% averaged over styles | breaking 20 of 21, popping 11 of 13, hip-hop 4 of 16, **vogue 0 of 27** (taken for waacking, breaking or krump) |
+| AIST dancers it never saw | 75% | every style 71-82%; hip-hop is most often confused (with breaking and house) |
+
+The hand-made profiles it replaced scored 35% averaged over styles on the first 35 of these clips, and
+25% on AIST. Vogue is the weak spot: AIST has none, and every real vogue clip comes from a handful of
+battle videos, so the model hasn't seen enough different vogue dancers to recognise a new one. More
+vogue clips by different dancers (`eval/clips/vogue/`, then retrain) is what would fix it. Below 60%
+confidence the app says it's unsure and asks you to check the **Dance style** pick.
 
 **Where is it danced?** Each style also has a *movement signature* in [styles.py](dancetrack/styles.py).
 The app scores 2-second windows of the dance against the detected style's signature, and the
@@ -404,15 +450,19 @@ instruments blended in.
 
 ## Deploying (publicly available)
 
-To host on Hugging Face Spaces (Gradio SDK), add this to the top of the Space's README:
+It runs on a Hugging Face Space (Gradio SDK, CPU). Hosting a Gradio Space needs a Hugging Face PRO
+subscription (only static Spaces are free). One script creates or updates the Space:
 
-```yaml
----
-title: DanceTrack Editor
-sdk: gradio
-app_file: main.py
----
+```powershell
+hf auth login                                            # once, with a write token
+python scripts/deploy_space.py <you>/dancetrack-editor   # add --set-key to copy STABILITY_API_KEY from .env
 ```
 
-Add `STABILITY_API_KEY` as a Space secret. Every visitor's generations spend from that key, and
+It uploads only what the app needs (about 5 MB), never `.env`, `cache/`, `eval/` or the demo clips,
+and adds the Space header (Python 3.13, Gradio 6.33). It uses the Hub API, so there's no git push and
+no Git LFS to set up. `packages.txt` installs the Linux libraries OpenCV needs, and `requirements.txt`
+pulls CPU-only PyTorch. The free tier is CPU only: stem separation takes roughly the song's length, so
+short clips work best.
+
+Instead of `--set-key`, you can add `STABILITY_API_KEY` as a secret in the Space settings. Every visitor's generations spend from that key, and
 hackathon keys are limited, so keep an eye on usage. Without the secret, the Space runs in offline mode only.

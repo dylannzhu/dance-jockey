@@ -25,3 +25,53 @@ breaking/commons_15713c03_0.mp4  # "Break Dancer" is a fairground ride, not a da
 breaking/commons_15713c03_1.mp4  # same
 breaking/commons_15713c03_2.mp4  # same
 breaking/commons_52e98178_0.mp4  # video is rotated sideways
+vogue/commons_36cee0ac_0.mp4  # costume parade, two walkers, not vogue dancing
+vogue/commons_45404091_0.mp4  # street march: camera crew and passers-by block the dancer
+vogue/commons_6603711f_0.mp4  # crowd, no clear dancer
+vogue/commons_7b0641a7_0.mp4  # costume standing and posing in a crowd
+vogue/commons_ad5fa2ba_0.mp4  # dancers tiny and far away behind a crowd
+vogue/commons_b05a9202_0.mp4  # same
+vogue/commons_e09703b1_0.mp4  # guests mingling, not dancing
+vogue/commons_e09703b1_1.mp4  # same
+vogue/commons_fd923309_0.mp4  # costume close-ups
+hiphop/mixkit_12947_0.mp4  # stand-off, barely dancing
+hiphop/mixkit_360_0.mp4  # face close-ups
+hiphop/mixkit_441_0.mp4  # upper body only
+hiphop/mixkit_456_0.mp4  # chest-up only
+hiphop/mixkit_51772_0.mp4  # upper body close-up
+hiphop/mixkit_8945_0.mp4  # upper body only
+popping/archive_009d417b_2.mp4  # robot tutorial: standing and explaining
+popping/archive_7705b5b0_0.mp4  # same
+popping/archive_7705b5b0_1.mp4  # same
+popping/archive_78509de9_1.mp4  # same
+popping/archive_bd3d8157_1.mp4  # same
+popping/archive_bd3d8157_2.mp4  # same, then the outro
+popping/archive_725fd1fb_2.mp4  # outro skit, not dancing
+popping/archive_78509de9_2.mp4  # same
+popping/archive_7fdef6b8_2.mp4  # same
+popping/archive_808b59ce_2.mp4  # same
+hiphop/commons_861be8dd_0.mp4  # drawn explainer about hip-hop history, no dancing
+hiphop/commons_861be8dd_1.mp4  # same
+hiphop/commons_861be8dd_2.mp4  # same
+hiphop/commons_bacdd71c_0.mp4  # festival talk, no dancing
+hiphop/commons_bacdd71c_1.mp4  # same
+hiphop/commons_bacdd71c_2.mp4  # same
+hiphop/mixkit_12959_0.mp4  # big group, everyone far away
+hiphop/mixkit_40351_0.mp4  # close up, legs out of frame
+hiphop/mixkit_40353_0.mp4  # same
+hiphop/mixkit_40363_0.mp4  # same
+# Checked with the tracked skeleton drawn on (the tracker follows one person: is it the dancer?)
+vogue/commons_17029178_0.mp4  # tracker follows the DJ half the time
+vogue/commons_7724c019_0.mp4  # tracker follows people waiting at the side, not the dancer
+vogue/commons_c7985279_0.mp4  # people in front of the camera; the tracker is mostly on them
+vogue/commons_e76ce7c1_0.mp4  # crowd and camera crew; the tracker is on them, not the dancer
+vogue/commons_75868337_0.mp4  # stage far away behind the audience; the tracker is on audience heads
+vogue/commons_88fa7ed8_0.mp4  # same
+vogue/commons_43a6ad7d_0.mp4  # tracker jumps between dancers, a bystander and audience heads
+vogue/commons_43a6ad7d_1.mp4  # same
+vogue/commons_4500bcf1_0.mp4  # street march: the tracker is on passers-by more than the dancer
+vogue/commons_75da9c39_12.mp4  # dancer goes to the floor and the tracker moves to people standing at the back
+vogue/commons_75da9c39_14.mp4  # same, most of the piece
+vogue/commons_75da9c39_15.mp4  # between rounds: people walking about
+vogue/commons_b4d845a5_9.mp4   # tracker moves to people standing at the back
+vogue/commons_b4d845a5_10.mp4  # between rounds: people walking about
