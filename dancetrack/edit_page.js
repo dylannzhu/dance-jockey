@@ -35,10 +35,11 @@ if (!window.__djEdit) {
 
   const go = (dir) => {
     const list = sections();
+    // From the section filling the screen now, one reel up or down.
     const tops = list.map((s) => s.getBoundingClientRect().top);
-    let target;
-    if (dir > 0) target = list[tops.findIndex((t) => t > 40)];
-    else { const i = tops.map((t) => t < -40).lastIndexOf(true); target = list[i]; }
+    const here = Math.max(0, tops.map((t) => t <= innerHeight * 0.3).lastIndexOf(true));
+    // Going up from partway down a tall section goes back to its own start first.
+    const target = dir > 0 ? list[here + 1] : tops[here] < -40 ? list[here] : list[here - 1];
     if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
   };
   document.addEventListener("click", (e) => {
@@ -301,5 +302,107 @@ if (!window.__djEdit) {
       }
     }, 250);
     render();
+  });
+
+  // ---------- the drop: the record in the corner, the loading screen, the encore ----------
+  // The record is the Generate button. Clicking it runs the same event as before; this only covers the page
+  // with a loading screen until main.py's .success callback says the draft is ready, or Gradio shows an error.
+  whenReady(".dj-loader", (loader) => {
+    const body = document.body;
+    document.body.appendChild(loader); // out of the header, over the whole page
+    const quip = $(".dj-load-quip", loader);
+    const desc = $(".dj-load-desc", loader);
+    const time = $(".dj-load-time", loader);
+    const bar = $(".dj-load-bar", loader);
+    const fill = $(".dj-load-bar span", loader);
+    const QUIPS = [
+      "warming up the decks", "teaching the beat your moves", "lining every hit up with the beat",
+      "asking Stable Audio nicely", "polishing the 808s", "mixing, mastering, making it loud", "warming up the crowd",
+    ];
+    const fmt = (s) => Math.floor(s / 60) + ":" + String(Math.floor(s % 60)).padStart(2, "0");
+    let busy = false, failing = false, startedAt = 0, ticker = 0, quipAt = 0, oldErrors = new Set();
+    const settle = () => Math.max(0, 1400 - (Date.now() - startedAt)); // never just flash
+
+    // Gradio's own progress ("Separating the song", 40%...) shows on the outputs, under the loader: echo it.
+    const tick = () => {
+      const secs = (Date.now() - startedAt) / 1000;
+      time.textContent = fmt(secs);
+      if (secs - quipAt > 3.2) {
+        quipAt = secs;
+        quip.classList.remove("dj-swap"); void quip.offsetWidth; quip.classList.add("dj-swap");
+        quip.textContent = QUIPS[Math.floor(secs / 3.2) % QUIPS.length];
+      }
+      const inner = $$("#dj-edit-tab .progress-level-inner").map((n) => n.textContent.trim()).find(Boolean);
+      if (inner) desc.textContent = inner.replace(/\s*-\s*[\d.]+%$/, "");
+      const pb = $$("#dj-edit-tab .progress-bar").map((n) => parseFloat(n.style.width)).find((w) => w > 0);
+      bar.classList.toggle("dj-load-known", Number.isFinite(pb));
+      fill.style.width = Number.isFinite(pb) ? Math.min(100, pb) + "%" : "";
+    };
+
+    // The draft failed: Gradio has put up its error message, so the loader folds back into the record.
+    const checkError = () => {
+      if (busy && !failing && $$(".toast-body.error").some((t) => !oldErrors.has(t))) {
+        failing = true;
+        setTimeout(() => finish(false), settle());
+      }
+    };
+
+    const start = () => {
+      if (busy || !$("#dt-video-in video")) return; // no video: Gradio says "Upload a dance video first."
+      busy = true; failing = false; startedAt = Date.now(); quipAt = 0; oldErrors = new Set($$(".toast-body.error"));
+      quip.textContent = QUIPS[0]; desc.textContent = "getting ready"; fill.style.width = "";
+      loader.hidden = false; // still a zero-size circle: it opens out of the record's centre
+      const r = $("#dj-generate").getBoundingClientRect(), lr = loader.getBoundingClientRect();
+      loader.style.setProperty("--dj-ox", (r.left + r.width / 2 - lr.left) + "px");
+      loader.style.setProperty("--dj-oy", (r.top + r.height / 2 - lr.top) + "px");
+      body.classList.add("dj-spinning");
+      setTimeout(() => body.classList.add("dj-generating"), 320); // the record spins up, then the screen opens out of it
+      ticker = setInterval(() => { tick(); checkError(); }, 300);
+      tick();
+    };
+    const finish = (ok) => {
+      if (!busy) return;
+      busy = false;
+      clearInterval(ticker);
+      body.classList.remove("dj-spinning");
+      if (ok) {
+        // Behind the loader: show the drop and jump to it, then lift the loader like a curtain.
+        body.classList.add("dj-dropped");
+        // The new results re-render above it (the timeline), so it's lined up again until the loader lifts.
+        const toDrop = () => { const drop = $(".dj-drop"); if (drop) drop.scrollIntoView({ behavior: "instant", block: "start" }); };
+        [0, 250, 550].forEach((ms) => setTimeout(toDrop, ms));
+        setTimeout(() => {
+          toDrop();
+          loader.classList.add("dj-load-out");
+          setTimeout(() => {
+            body.classList.remove("dj-generating");
+            loader.classList.remove("dj-load-out");
+            loader.hidden = true;
+          }, 1000);
+        }, 700);
+      } else {
+        body.classList.remove("dj-generating"); // shrinks back into the record
+        setTimeout(() => { if (!busy) loader.hidden = true; }, 900);
+      }
+    };
+    window.__djDrop = {
+      done() {
+        if (busy) setTimeout(() => finish(true), settle());
+        else body.classList.add("dj-dropped"); // ready after the loader had closed: the drop is there to scroll to
+      },
+    };
+    document.addEventListener("click", (e) => { if (e.target.closest && e.target.closest("#dj-generate")) start(); }, true);
+
+    // Want an encore? Back to the CD player with an empty upload, ready for the next video.
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest || !e.target.closest(".dj-encore")) return;
+      if (window.__dtHome) window.__dtHome();
+      setTimeout(() => {
+        body.classList.remove("dj-dropped");
+        const clear = $('#dt-video-in button[aria-label="Clear"]');
+        if (clear) clear.click();
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }, 450);
+    });
   });
 }

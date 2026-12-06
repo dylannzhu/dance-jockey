@@ -127,5 +127,7 @@ if (!window.__dtLanding) {
   });
 
   side.querySelector(".dt-logo").addEventListener("click", (e) => { e.preventDefault(); showTab("Edit"); home(); });
+  // "Want an encore?" on the drop comes back here, to load another video.
+  window.__dtHome = () => { showTab("Edit"); home(); };
   side.querySelector(".dt-nav-studio").addEventListener("click", (e) => { e.preventDefault(); showTab("Studio"); enter(0); });
 }
