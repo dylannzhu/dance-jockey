@@ -27,7 +27,8 @@ from dancetrack import studio
 from dancetrack.daw_export import export_daw, export_midi
 from dancetrack.theme import css, theme
 from dancetrack.edit_art import (
-    BRAND_HTML, DISCO_ART, DJ_ART, LAPTOP_HTML, MIXER_ART, SCREEN_STAND, SCREEN_TOP, TARGET_HTML, heading,
+    BRAND_HTML, DISCO_ART, DJ_ART, ENCORE_HTML, GIFT_HTML, LAPTOP_HTML, MIX_HINT, MIXER_ART, SCREEN_STAND, SCREEN_TOP,
+    SPEAKER_EDIT, SPEAKER_GEN, TARGET_HTML, THEATRE_FLOOR, THEATRE_TOP, VINYL_HTML, heading,
 )
 
 HAS_KEY = stability_api_key() is not None
@@ -424,21 +425,38 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                              "When only some parts are edited, the rest stays untouched and only peaks are made safe.",
                     )
                 stem_mode.change(lambda m: gr.update(visible=m == "manual"), inputs=stem_mode, outputs=manual_row)
+                gr.HTML(MIX_HINT, padding=False, container=False)
 
-                generate_btn = gr.Button("Generate draft", variant="primary", elem_classes="action-btn")
-
-            with gr.Column(elem_classes="dj-section dj-drop"):
-                gr.HTML(heading("the drop", "Your dance, re-scored"), padding=False, container=False)
-                with gr.Row():
-                    video_out = gr.Video(label="Result")
-                    with gr.Column():
+            # The drop, shown after the loading screen: the result on a theatre screen, a speaker either side.
+            with gr.Row(elem_classes="dj-section dj-stage dj-drop dj-after", equal_height=False):
+                with gr.Column(elem_classes="dj-side dj-left", min_width=220, scale=1):
+                    with gr.Column(elem_classes="dj-widget dj-speaker"):
+                        gr.HTML(SPEAKER_EDIT, padding=False, container=False, elem_classes="dj-art-host")
                         audio_out = gr.Audio(label="Edited track (24-bit WAV)", type="filepath")
-                        generated_out = gr.Audio(label="Generated layer only (stem)", type="filepath")
+                    with gr.Column(elem_classes="dj-gift"):
+                        gr.HTML(GIFT_HTML, padding=False, container=False)
                         midi_out = gr.File(label="MIDI: the dancer's hits + sounds, to remix in your DAW", visible=False)
-                report = gr.Markdown(elem_classes="dj-on-pink")
+                with gr.Column(elem_classes="dj-screen-col dj-theatre", min_width=320, scale=1):
+                    gr.HTML(THEATRE_TOP, padding=False, container=False)
+                    video_out = gr.Video(label="Result", elem_id="dj-result")
+                    gr.HTML(THEATRE_FLOOR, padding=False, container=False, elem_classes="dj-floor-host")
+                with gr.Column(elem_classes="dj-side dj-right", min_width=260, scale=1):
+                    with gr.Column(elem_classes="dj-widget dj-speaker"):
+                        gr.HTML(SPEAKER_GEN, padding=False, container=False, elem_classes="dj-art-host")
+                        generated_out = gr.Audio(label="Generated layer only (stem)", type="filepath")
+                    gr.HTML(ENCORE_HTML, padding=False, container=False)
 
-                with gr.Accordion("Detected hits", open=False):
-                    hits_df = gr.Dataframe(headers=["Bar.beat", "Time", "Strength", "Body part", "Music", "On beat"], interactive=False)
+            with gr.Column(elem_classes="dj-section dj-notes dj-after"):
+                gr.HTML(heading("liner notes", "How your drop was made, and every hit the AI caught"),
+                        padding=False, container=False)
+                with gr.Column(elem_classes="dj-card"):
+                    report = gr.Markdown()
+                    with gr.Accordion("Detected hits", open=False):
+                        hits_df = gr.Dataframe(headers=["Bar.beat", "Time", "Strength", "Body part", "Music", "On beat"], interactive=False)
+
+            # The record in the corner is the Generate button: it stays on screen like the title.
+            gr.HTML(VINYL_HTML, padding=False, container=False, elem_id="dj-vinyl-host")
+            generate_btn = gr.Button("Generate draft", variant="primary", elem_classes="action-btn", elem_id="dj-generate")
 
 
         with gr.Tab("Studio", id="studio", elem_id="dj-studio-tab"):
@@ -511,12 +529,14 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
         inputs=[analysis_state, extra, *gen_args],
         outputs=[timeline, summary],
     )
-    generate_btn.click(
+    generating = generate_btn.click(
         on_generate,
         inputs=[analysis_state, video_in, sensitivity, style_pick, extra, *gen_args],
         outputs=[analysis_state, summary, hits_df, video_out, audio_out, generated_out, timeline, report, studio_view,
                  studio_sid, midi_out, guide_audio, soundtrack],
     )
+    # Browser only: lift the loading screen onto the drop when the draft is ready (an error closes it in edit_page.js).
+    generating.success(None, js="() => { window.__djDrop && window.__djDrop.done(); }")
     midi_btn.click(on_midi_export, inputs=[studio_sid], outputs=[midi_file, studio_report])
     daw_btn.click(on_daw_export, inputs=[studio_sid], outputs=[daw_file, studio_report])
     export_btn.click(

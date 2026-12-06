@@ -26,8 +26,9 @@ def _disco_tiles() -> str:
 
 
 def _sparkle(x: float, y: float, s: float, cls: str = "") -> str:
-    return (f'<path class="dj-twinkle {cls}" transform="translate({x} {y}) scale({s})" '
-            f'd="M0-10C1-3 3-1 10 0 3 1 1 3 0 10-1 3-3 1-10 0-3-1-1-3 0-10Z" fill="{CREAM}" stroke="{INK}" stroke-width="1.6"/>')
+    # The position sits on a wrapper: a CSS animation's transform would replace the path's own.
+    return (f'<g transform="translate({x} {y}) scale({s})"><path class="dj-twinkle {cls}" '
+            f'd="M0-10C1-3 3-1 10 0 3 1 1 3 0 10-1 3-3 1-10 0-3-1-1-3 0-10Z" fill="{CREAM}" stroke="{INK}" stroke-width="1.6"/></g>')
 
 
 DISCO_ART = f"""
@@ -65,13 +66,18 @@ DISCO_ART = f"""
 
 _NOTE = f'<path d="M0 0v14a4 4 0 1 1-2.5-3.7V-4l10-2v4z" fill="{INK}"/>'
 
+
+def _note(x: float, y: float, cls: str, fill: str = INK) -> str:
+    """A floating note; positioned by a wrapper so its float animation doesn't move it to the corner."""
+    return f'<g transform="translate({x} {y})"><g class="dj-note {cls}">{_NOTE.replace(INK, fill)}</g></g>'
+
 DJ_ART = f"""
 <div class="dj-art" aria-hidden="true">
 <svg viewBox="0 0 260 220" class="dj-deck-svg">
   <g class="dj-notes">
-    <g class="dj-note n1" transform="translate(40 40)">{_NOTE}</g>
-    <g class="dj-note n2" transform="translate(214 30)">{_NOTE}</g>
-    <g class="dj-note n3" transform="translate(196 76)">{_NOTE}</g>
+    {_note(40, 40, "n1")}
+    {_note(214, 30, "n2")}
+    {_note(196, 76, "n3")}
   </g>
   <g class="dj-bob">
     <path d="M86 150c0-30 20-44 44-44s44 14 44 44z" fill="{GREEN}" stroke="{INK}" stroke-width="3"/>
@@ -220,7 +226,179 @@ SCREEN_STAND = f"""
 </div>
 """
 
-BRAND_HTML = """
+# ---------- the record in the corner: it is the "Generate draft" button's face ----------
+_RING = "generate draft ✦ " * 3
+_GROOVES = "".join(f'<circle r="{r}" fill="none" stroke="#2f2934" stroke-width="1.2"/>' for r in range(30, 64, 5))
+
+VINYL_HTML = f"""
+<div class="dj-vinyl" aria-hidden="true">
+  <svg viewBox="0 0 180 180">
+    <defs><path id="dj-ring-path" d="M90 90m-72 0a72 72 0 1 1 144 0a72 72 0 1 1-144 0"/></defs>
+    <g class="dj-vinyl-ring"><text class="dj-ring-txt"><textPath href="#dj-ring-path" textLength="450">{_RING}</textPath></text></g>
+    <g class="dj-vinyl-disc" transform="translate(90 90) scale(.86)"><g class="dj-vinyl-spin">
+      <circle r="66" fill="{INK}"/>{_GROOVES}
+      <path d="M0-62A62 62 0 0 1 44-44L0 0z" fill="#fff" opacity=".1"/>
+      <path d="M0 62A62 62 0 0 1-44 44L0 0z" fill="#fff" opacity=".07"/>
+      <circle r="24" fill="{PINK}" stroke="{INK}" stroke-width="2"/>
+      <path d="M0-20l2.4 6 6.2.4-4.8 4 1.6 6-5.4-3.4-5.4 3.4 1.6-6-4.8-4 6.2-.4z" fill="{YELLOW}" transform="translate(0 -1) scale(.55)"/>
+    </g>
+    <path class="dj-vinyl-play" d="M-5-8L9 0-5 8z" fill="{CREAM}" stroke="{INK}" stroke-width="2" stroke-linejoin="round"/>
+    </g>
+  </svg>
+</div>
+"""
+
+MIX_HINT = '<p class="dj-spin-hint">all set? <b>spin the record</b> in the corner to make your drop <span aria-hidden="true">↘</span></p>'
+
+# ---------- the loading screen while Stable Audio makes the drop ----------
+LOADER_HTML = f"""
+<div class="dj-loader" role="status" aria-live="polite" hidden>
+  <div class="dj-load-sparkles" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+  <div class="dj-load-inner">
+    <svg class="dj-load-art" viewBox="0 0 320 230" aria-hidden="true">
+      {_note(70, 40, "n1", CREAM)}
+      {_note(250, 30, "n2", GREEN)}
+      {_note(220, 78, "n3", PINK)}
+      <rect x="30" y="92" width="260" height="128" rx="16" fill="#2b2530" stroke="{CREAM}" stroke-width="3"/>
+      <circle cx="268" cy="200" r="6" fill="{GREEN}" class="dj-blink"/>
+      <g transform="translate(140 156)">
+        <g class="dj-load-spin">
+          <circle r="56" fill="#0b0a0c" stroke="{CREAM}" stroke-width="2.5"/>
+          {_GROOVES.replace('r="6', 'r="5')}
+          <path d="M0-54A54 54 0 0 1 38-38L0 0z" fill="#fff" opacity=".14"/>
+        </g>
+        <circle r="22" fill="{PINK}" stroke="{CREAM}" stroke-width="2.5"/>
+        <path d="M-12-2q4-5 8 0M4-2q4-5 8 0" fill="none" stroke="{INK}" stroke-width="2.5" stroke-linecap="round"/>
+        <ellipse cx="-12" cy="6" rx="4" ry="2.4" fill="{CREAM}" opacity=".6"/><ellipse cx="12" cy="6" rx="4" ry="2.4" fill="{CREAM}" opacity=".6"/>
+        <path d="M-4 7q4 5 8 0" fill="none" stroke="{INK}" stroke-width="2.5" stroke-linecap="round"/>
+      </g>
+      <g class="dj-load-arm">
+        <circle cx="262" cy="112" r="10" fill="#4a4350" stroke="{CREAM}" stroke-width="2.5"/>
+        <path d="M262 112L226 172" stroke="{CREAM}" stroke-width="5" stroke-linecap="round"/>
+        <rect x="214" y="166" width="18" height="12" rx="3" fill="{YELLOW}" stroke="{CREAM}" stroke-width="2" transform="rotate(30 223 172)"/>
+      </g>
+    </svg>
+    <div class="dj-eq" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <h2 class="dj-load-title">cooking up your drop<span class="dj-dots" aria-hidden="true"><i>.</i><i>.</i><i>.</i></span></h2>
+    <p class="dj-load-quip">warming up the decks</p>
+    <div class="dj-load-bar"><span></span></div>
+    <p class="dj-load-step"><span class="dj-load-desc">getting ready</span><span class="dj-load-time">0:00</span></p>
+  </div>
+</div>
+"""
+
+# ---------- the drop: the result on a theatre screen, a speaker either side ----------
+THEATRE_TOP = """
+<div class="dj-marquee">
+  <div class="dj-valance" aria-hidden="true"></div>
+  <div class="dj-sign"><span class="dj-sign-small">now showing</span><h2 class="dj-sign-big">the drop</h2>
+  <span class="dj-sign-small">your dance, re-scored</span></div>
+</div>
+"""
+
+_SEATS = "".join(
+    f'<path d="M{x} 120v-34a14 14 0 0 1 14-14h40a14 14 0 0 1 14 14v34z" fill="#2a2430" stroke="{INK}" stroke-width="3"/>'
+    f'<path d="M{x + 6} 84h56" stroke="{PINK}" stroke-width="3" stroke-linecap="round" opacity=".7"/>'
+    for x in (26, 102, 178, 254, 330)
+)
+
+THEATRE_FLOOR = f"""
+<div class="dj-curtain l" aria-hidden="true"></div><div class="dj-curtain r" aria-hidden="true"></div>
+<div class="dj-floor" aria-hidden="true">
+  <div class="dj-lip"></div>
+  <svg viewBox="0 30 440 94" preserveAspectRatio="xMidYMin meet">
+    <g class="dj-heads">
+      <circle cx="136" cy="70" r="15" fill="{INK}"/><path d="M124 60l-4-10 10 6M148 60l4-10-10 6" fill="{INK}"/>
+      <circle cx="288" cy="66" r="16" fill="{INK}"/><circle cx="288" cy="48" r="7" fill="{INK}"/>
+    </g>
+    {_SEATS}
+    <g transform="translate(380 66)">
+      <path d="M-14 0l4 40h20l4-40z" fill="{CREAM}" stroke="{INK}" stroke-width="2.5"/>
+      <path d="M-8 0l2 40M0 0v40M8 0l-2 40" stroke="#e0435f" stroke-width="3"/>
+      <circle cx="-9" cy="-3" r="6" fill="#fff4c9" stroke="{INK}" stroke-width="2"/><circle cx="1" cy="-7" r="6" fill="#fff4c9" stroke="{INK}" stroke-width="2"/>
+      <circle cx="10" cy="-2" r="6" fill="#fff4c9" stroke="{INK}" stroke-width="2"/>
+    </g>
+  </svg>
+</div>
+"""
+
+
+def speaker(tag: str, side: str, accent: str) -> str:
+    """A cute speaker cabinet; hovering it shows the track it plays."""
+    sign = -1 if side == "l" else 1
+    wx = 100 + sign * 76
+    waves = "".join(
+        f'<path class="dj-wave w{i}" d="M{wx + sign * i * 14} {130 - 22 - i * 8}q{sign * 14} {22 + i * 8} 0 {44 + i * 16}" '
+        f'fill="none" stroke="{INK}" stroke-width="4" stroke-linecap="round"/>'
+        for i in range(3)
+    )
+    return f"""
+<div class="dj-art" aria-hidden="true">
+<svg viewBox="0 0 200 250" class="dj-speaker-svg">
+  <g class="dj-waves">{waves}</g>
+  {_note(100 - sign * 50, 18, "n1")}
+  <g class="dj-cab">
+    <rect x="44" y="20" width="112" height="204" rx="16" fill="#3a3340" stroke="{INK}" stroke-width="3"/>
+    <rect x="52" y="28" width="96" height="188" rx="10" fill="#2b2530"/>
+    <circle cx="100" cy="60" r="17" fill="{INK}" stroke="{CREAM}" stroke-width="2"/>
+    <circle class="dj-woof" cx="100" cy="60" r="7" fill="{accent}"/>
+    <ellipse cx="84" cy="96" rx="4" ry="5.5" fill="{CREAM}"/><ellipse cx="116" cy="96" rx="4" ry="5.5" fill="{CREAM}"/>
+    <ellipse cx="74" cy="106" rx="6" ry="3.5" fill="{PINK}" opacity=".85"/><ellipse cx="126" cy="106" rx="6" ry="3.5" fill="{PINK}" opacity=".85"/>
+    <path d="M93 104q7 7 14 0" fill="none" stroke="{CREAM}" stroke-width="3" stroke-linecap="round"/>
+    <g class="dj-woof"><circle cx="100" cy="162" r="40" fill="{INK}" stroke="{CREAM}" stroke-width="2.5"/>
+      <circle cx="100" cy="162" r="27" fill="#2b2530" stroke="#4a4350" stroke-width="2"/>
+      <circle cx="100" cy="162" r="11" fill="{accent}" stroke="{INK}" stroke-width="2"/></g>
+    <rect x="58" y="222" width="22" height="10" rx="3" fill="{INK}"/><rect x="120" y="222" width="22" height="10" rx="3" fill="{INK}"/>
+  </g>
+</svg>
+<span class="dj-art-tag">{tag}</span>
+</div>
+"""
+
+
+SPEAKER_EDIT = speaker("edited track", "l", YELLOW)
+SPEAKER_GEN = speaker("generated layer", "r", GREEN)
+
+GIFT_HTML = f"""
+<div class="dj-gift-art">
+  <svg viewBox="0 0 220 140" aria-hidden="true" class="dj-gift-svg">
+    <g class="dj-gift-heart"><path d="M184 30c-6-10-20-4-14 6l14 14 14-14c6-10-8-16-14-6z" fill="{PINK}" stroke="{INK}" stroke-width="2.5"/></g>
+    {_note(34, 30, "n2")}
+    <path d="M110 40c-14-22-38-12-26 0zM110 40c14-22 38-12 26 0z" fill="{GREEN}" stroke="{INK}" stroke-width="3" stroke-linejoin="round"/>
+    <rect x="48" y="58" width="124" height="74" rx="6" fill="{CREAM}" stroke="{INK}" stroke-width="3"/>
+    <rect x="40" y="40" width="140" height="22" rx="5" fill="{PINK}" stroke="{INK}" stroke-width="3"/>
+    <rect x="102" y="40" width="16" height="92" fill="{GREEN}" stroke="{INK}" stroke-width="3"/>
+    <ellipse cx="74" cy="94" rx="4" ry="5.5" fill="{INK}"/><ellipse cx="146" cy="94" rx="4" ry="5.5" fill="{INK}"/>
+    <ellipse cx="66" cy="106" rx="6" ry="3.5" fill="{PINK}" opacity=".8"/><ellipse cx="154" cy="106" rx="6" ry="3.5" fill="{PINK}" opacity=".8"/>
+    <path d="M80 108q5 6 10 0M130 108q5 6 10 0" fill="none" stroke="{INK}" stroke-width="2.5" stroke-linecap="round"/>
+  </svg>
+  <p class="dj-gift-thanks">thank you for spinning with us!</p>
+  <p class="dj-gift-sub">Take the MIDI home: the dancer's hits and every sound, ready to remix in your DAW.</p>
+</div>
+"""
+
+ENCORE_HTML = f"""
+<button type="button" class="dj-encore" aria-label="Want an encore? Start again with a new video">
+  <svg viewBox="0 0 200 190" aria-hidden="true" class="dj-encore-svg">
+    {_sparkle(36, 44, 1.1, "t1")}{_sparkle(166, 36, 0.9, "t2")}{_sparkle(172, 128, 1, "t3")}
+    <g class="dj-encore-heart"><path d="M40 120c-5-8-16-3-11 5l11 11 11-11c5-8-6-13-11-5z" fill="{PINK}" stroke="{INK}" stroke-width="2.5"/></g>
+    <g class="dj-mic">
+      <path d="M100 132v36M76 176h48" stroke="{INK}" stroke-width="6" stroke-linecap="round"/>
+      <rect x="84" y="88" width="32" height="50" rx="12" fill="{PINK}" stroke="{INK}" stroke-width="3"/>
+      <rect x="84" y="100" width="32" height="8" fill="{GREEN}" stroke="{INK}" stroke-width="2.5"/>
+      <circle cx="100" cy="58" r="36" fill="#d9d2c6" stroke="{INK}" stroke-width="3"/>
+      <path d="M72 48h56M68 60h64M72 72h56M100 22v72" stroke="#b5ad9f" stroke-width="2"/>
+      <ellipse cx="88" cy="56" rx="4" ry="5.5" fill="{INK}"/><ellipse cx="112" cy="56" rx="4" ry="5.5" fill="{INK}"/>
+      <ellipse cx="80" cy="68" rx="6" ry="3.5" fill="{PINK}" opacity=".85"/><ellipse cx="120" cy="68" rx="6" ry="3.5" fill="{PINK}" opacity=".85"/>
+      <path d="M93 68q7 9 14 0z" fill="{INK}"/>
+    </g>
+  </svg>
+  <span class="dj-art-tag">want an encore?</span>
+  <span class="dj-encore-sub">start again with a new video</span>
+</button>
+"""
+
+BRAND_HTML = LOADER_HTML + """
 <div class="dj-brand"><span class="dj-brand-title">dance jockey</span><span class="dj-brand-sub">a new type of DJ</span></div>
 <nav class="dj-reel-nav" aria-label="Scroll the edit page">
   <button type="button" class="dj-reel-up" aria-label="Previous part of the page"><svg viewBox="0 0 24 24" width="22" height="22"><path d="M6 15l6-6 6 6" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
