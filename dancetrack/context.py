@@ -24,6 +24,7 @@ from .listening import SongTags
 from .mastering import loudness_lufs
 from .motion import L_ANKLE, L_HIP, L_SHOULDER, L_WRIST, R_ANKLE, R_HIP, R_SHOULDER, R_WRIST, MotionAnalysis
 from .sections import Section, fmt_time
+from .styles import PRESETS
 
 # Krumhansl-Kessler key profiles.
 _MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
@@ -72,9 +73,167 @@ def _busy(per_beat: float) -> str:
     return "sparse" if per_beat < 1.2 else "steady" if per_beat < 2.5 else "busy"
 
 
+# Bands of a drum part: kick, snare / clap, hi-hats (Hz).
+_KICK_BAND, _SNARE_BAND, _HAT_BAND = (35, 150), (180, 3500), (6000, 11000)
+# The four sixteenths of a beat, as windows in fractions of the beat. The windows are wide enough
+# to catch a swung note (an off-beat eighth pushed from 0.5 to 0.67 is still "the and").
+_WINDOWS = ((-0.08, 0.08), (0.18, 0.40), (0.42, 0.70), (0.72, 0.88))
+_HIT = 0.35  # a hit, on the band's own scale (its strongest hits are ~1)
+
+
+def _band_flux(spec: np.ndarray, freqs: np.ndarray, band: tuple[float, float]) -> np.ndarray:
+    """How hard each frame hits in one band (positive spectral flux), scaled so a strong hit is ~1."""
+    rows = (freqs >= band[0]) & (freqs < band[1])
+    flux = np.maximum(0.0, np.diff(np.log1p(100 * spec[rows]), axis=1)).sum(axis=0)
+    flux = np.concatenate([[0.0], flux])
+    top = np.percentile(flux, 98) if flux.any() else 0.0
+    return flux / top if top > 0 else flux
+
+
+def drum_groove(drums: np.ndarray | None, sr: int, beats: np.ndarray, bar_start: int = 0) -> dict:
+    """Where the song's own drums hit, from its separated drum part on the beat grid, in words a
+    drum prompt can use: whether the kick is on every beat, where the snare or clap lands, how the
+    hi-hats move and whether the groove swings. Empty when there's too little drumming to tell."""
+    if drums is None or len(beats) < 9 or np.abs(drums).max() < 1e-3:
+        return {}
+    mono = drums.mean(axis=1) if drums.ndim == 2 else drums
+    y = librosa.resample(mono, orig_sr=sr, target_sr=ANALYSIS_SR)
+    hop = 128
+    spec = np.abs(librosa.stft(y, n_fft=1024, hop_length=hop))
+    freqs = librosa.fft_frequencies(sr=ANALYSIS_SR, n_fft=1024)
+    bands = {name: _band_flux(spec, freqs, b) for name, b in
+             (("kick", _KICK_BAND), ("snare", _SNARE_BAND), ("hat", _HAT_BAND))}
+    every = bands["kick"] + bands["snare"] + bands["hat"]
+    frame_s, n = hop / ANALYSIS_SR, spec.shape[1]
+
+    def span(t0: float, t1: float) -> slice:
+        return slice(max(0, int(t0 / frame_s)), min(n, int(t1 / frame_s) + 1))
+
+    def peak_at(t0: float, t1: float) -> float | None:
+        win = span(t0, t1)
+        seg = every[win]
+        if seg.size == 0 or seg.max() < 0.3:
+            return None
+        return (win.start + int(seg.argmax())) * frame_s
+
+    # How hard each band hits in each sixteenth of each beat, and where the off-beat notes fall
+    # relative to the hit on the beat (the tracked beat time can sit a few ms off the drums).
+    grid = {k: [] for k in bands}
+    swing8, swing16 = [], []
+    for i in range(len(beats) - 1):
+        t0, period = float(beats[i]), float(beats[i + 1] - beats[i])
+        if not 0.2 < period < 1.5:
+            continue
+        for k, curve in bands.items():
+            row = []
+            for a, b in _WINDOWS:
+                seg = curve[span(t0 + a * period, t0 + b * period)]
+                row.append(float(seg.max()) if seg.size else 0.0)
+            grid[k].append(row)
+        on = peak_at(t0 - 0.1 * period, t0 + 0.1 * period)
+        if on is None:
+            continue
+        eighth = peak_at(on + 0.4 * period, on + 0.7 * period)  # straight 0.5, swung up to 0.67
+        if eighth is not None:
+            swing8.append((eighth - on) / period)
+        sixteenth = peak_at(on + 0.18 * period, on + 0.4 * period)  # straight 0.25, swung ~0.33
+        if sixteenth is not None:
+            swing16.append((sixteenth - on) / period)
+    if len(grid["kick"]) < 8:
+        return {}
+    g = {k: np.array(v) for k, v in grid.items()}  # beats x 4 sixteenths
+
+    def typical(x: np.ndarray) -> np.ndarray:  # on the scale of a typical hit in this band
+        top = np.percentile(x, 95)
+        return x / top if top > 1e-9 else x
+
+    g = {k: typical(v) for k, v in g.items()}
+    # A kick's click reaches up into the snare band. How much, measured on this song's kicks (the
+    # quieter ones are kicks alone; the louder ones have a snare or clap with them), is taken out.
+    with_kick = g["kick"] > _HIT
+    ratios = g["snare"][with_kick] / g["kick"][with_kick]
+    leak = float(np.percentile(ratios, 25)) if ratios.size >= 4 else 0.5
+    g["snare"] = typical(np.clip(g["snare"] - leak * g["kick"], 0, None))
+    pos = (np.arange(len(g["kick"])) - bar_start) % 4  # each beat's place in the bar
+
+    def by_bar_place(hits: np.ndarray) -> np.ndarray:
+        return np.array([hits[pos == p].mean() if (pos == p).any() else 0.0 for p in range(4)])
+
+    out: dict = {}
+    words: list[str] = []
+
+    # Kick: on every beat (four-on-the-floor), also off the beat (syncopated), or on one and three.
+    kick = g["kick"] > _HIT
+    kick_places = by_bar_place(kick[:, 0])
+    kick_off = kick[:, 1:].any(axis=1).mean()  # share of beats with a kick between them
+    if kick_places.max() >= 0.5:
+        if kick_places.min() >= 0.7 and kick_off < 0.2:
+            out["kick"] = "four-on-the-floor"
+            words.append("four-on-the-floor kick")
+        elif kick_off >= 0.2:
+            out["kick"] = "syncopated"
+            words.append("syncopated kick")
+        elif sorted(kick_places)[1] < 0.3:
+            out["kick"] = "once a bar"
+            words.append("sparse kick")
+        else:
+            out["kick"] = "one and three"
+            words.append("kick on one and three")
+
+    # Snare / clap: on alternate beats (a backbeat), once a bar (half-time), and/or off the beat.
+    # Judged on how hard it hits at each place in the bar, so a little leftover kick doesn't count.
+    snare = g["snare"] > _HIT
+    places = by_bar_place(g["snare"][:, 0])
+    pairs = sorted(((places[a] + places[b]) / 2, min(places[a], places[b]), max(places[a], places[b]))
+                   for a, b in ((0, 2), (1, 3)))
+    (lo, _, _), (hi, hi_min, hi_max) = pairs
+    order = np.sort(places)[::-1]
+    if hi >= 0.4 and hi_min >= 0.6 * hi_max and lo <= 0.5 * hi:
+        out["snare"] = "backbeat"
+        words.append("snare on two and four")
+    elif order[0] >= 0.4 and order[1] <= 0.5 * order[0]:
+        out["snare"] = "half-time"
+        words.append("half-time snare")
+    if snare[:, 1:].any(axis=1).mean() >= 0.3:
+        out["snare_syncopated"] = True
+        words.append("syncopated percussion")
+
+    # Hi-hats: sixteenths, eighths, or only on the off-beat. A snare or clap also rings in the
+    # hi-hat band, so each sixteenth is judged on the beats where no snare hits it.
+    hat = g["hat"] > _HIT
+    rate = []
+    for p in range(4):
+        free = ~snare[:, p]
+        rate.append(hat[free, p].mean() if free.sum() >= 4 else hat[:, p].mean())
+    if max(rate) >= 0.5:
+        if min(rate[1], rate[3]) >= 0.6:
+            out["hats"] = "sixteenths"
+            words.append("busy sixteenth-note hi-hats")
+        elif rate[2] >= 0.6 and rate[0] <= 0.3:
+            out["hats"] = "offbeat"
+            words.append("off-beat open hi-hats")
+        elif rate[0] >= 0.5 and rate[2] >= 0.5:
+            out["hats"] = "eighths"
+            words.append("steady eighth-note hi-hats")
+
+    # Swing: the off-beat eighth pushed late (straight 0.5 of a beat, triplet swing 0.67), or the
+    # in-between sixteenths pushed late (straight 0.25, swung ~0.33).
+    s8 = float(np.median(swing8)) if len(swing8) >= 8 else None
+    s16 = float(np.median(swing16)) if len(swing16) >= 8 else None
+    out["offbeat_at"] = None if s8 is None else round(s8, 2)
+    if (s8 is not None and s8 > 0.57) or (s16 is not None and s16 > 0.3 and out.get("hats") == "sixteenths"):
+        out["swing"] = True
+        words.append("swung groove")
+    elif s8 is not None:
+        out["swing"] = False
+        words.append("straight groove")
+    out["words"] = words
+    return out
+
+
 def song_context(
     base: np.ndarray, sr: int, tempo: float, tags: SongTags | None, stems: dict[str, np.ndarray] | None,
-    silent: bool, key: str | None = None,
+    silent: bool, key: str | None = None, beats: np.ndarray | None = None, bar_start: int = 0,
 ) -> dict:
     if silent:
         return {"silent": True, "note": "the video has no music; the generated parts are the whole soundtrack",
@@ -102,6 +261,11 @@ def song_context(
         ctx["parts_note"] = "loudness of each separated part vs the whole song, dB"
         ctx["has_lead_vocal"] = levels.get("vocals") is not None and song_lufs is not None and levels["vocals"] - song_lufs > -14
         ctx["drums"] = _busy(_onset_rate(stems.get("drums"), sr, period))
+        if beats is not None:
+            groove = drum_groove(stems.get("drums"), sr, np.asarray(beats), bar_start)
+            if groove.get("words"):
+                ctx["groove"] = groove
+                ctx["groove_note"] = "where the song's own drums hit, measured on its beat grid"
     return ctx
 
 
@@ -233,11 +397,16 @@ def build_context(analysis, plan, style, extra: str, base: np.ndarray, sr: int,
                   section_styles: list | None = None) -> dict:
     """Everything the prompt writer needs, as JSON-able data."""
     m = analysis.motion
-    song = song_context(base, sr, analysis.tempo, tags, stems, analysis.music.silent, key)
+    song = song_context(base, sr, analysis.tempo, tags, stems, analysis.music.silent, key,
+                        beats=getattr(analysis, "grid", None), bar_start=getattr(analysis, "bar_phase", None) or 0)
     song_lufs = song.get("loudness_lufs")
     accents: list[Accent] = plan.accents
     ctx = {
-        "requested_style": {"name": style.name, "culture": style.culture, "user_notes": extra.strip() or None},
+        "requested_style": {"name": style.name, "culture": style.culture, "user_notes": extra.strip() or None,
+                            **({"genre": style.genre} if style.genre else {}),
+                            **({"music": style.music} if style.music else {}),
+                            **({"drums": style.drums} if style.drums else {}),
+                            **({"sound_vocabulary": dict(style.sounds)} if style.sounds else {})},
         "song": song,
         "video_seconds": round(analysis.duration, 1),
         "sections": [
@@ -245,7 +414,9 @@ def build_context(analysis, plan, style, extra: str, base: np.ndarray, sr: int,
              "song_here": section_song_context(base, sr, s, song_lufs, stems, analysis.tempo) if not analysis.music.silent else {},
              "dancer_here": section_dance_context(m, s, analysis.tempo),
              **({"dance_style_here": {"key": section_styles[i].key, "name": section_styles[i].name,
-                                      "confidence": round(section_styles[i].confidence, 2)}}
+                                      "confidence": round(section_styles[i].confidence, 2),
+                                      "drums": getattr(PRESETS.get(section_styles[i].key), "drums", ""),
+                                      "music": getattr(PRESETS.get(section_styles[i].key), "music", "")}}
                 if section_styles and i < len(section_styles) else {})}
             for i, s in enumerate(plan.sections)
         ],

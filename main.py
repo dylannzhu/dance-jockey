@@ -80,7 +80,12 @@ def run_analysis(video, extra, sensitivity, style_pick, progress):
 def style_choices(analysis=None):
     """The style dropdown's options; "Auto" names what the AI detected once a video is analysed."""
     detected = getattr(analysis, "detected_style", None) if analysis is not None else None
-    auto = f"Auto: {detected.name} ({detected.confidence:.0%})" if detected else "Auto: detect from the dance"
+    if detected is None:
+        auto = "Auto: detect from the dance"
+    elif detected.unsure():
+        auto = f"Auto: {detected.name}? (unsure, please check)"
+    else:
+        auto = f"Auto: {detected.name} ({detected.confidence:.0%})"
     return [(auto, "auto"), *[(st.name, key) for key, st in PRESETS.items()]]
 
 

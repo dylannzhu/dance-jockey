@@ -65,6 +65,7 @@ dance video ─┬─► ffmpeg: extract soundtrack ─► librosa: tempo, beats
 | AI listening: genre / mood / instrument tags (CLAP) | [dancetrack/listening.py](dancetrack/listening.py) |
 | Measured context: song key, parts, energy; what each move is | [dancetrack/context.py](dancetrack/context.py) |
 | Prompt writing, per video | [dancetrack/prompt_writer.py](dancetrack/prompt_writer.py) |
+| The prompt formula: part order, one genre, no negations | [dancetrack/prompt_formula.py](dancetrack/prompt_formula.py) |
 | Which moves get a sound | [dancetrack/accents.py](dancetrack/accents.py) |
 | Section parsing and auto-suggesting style sections | [dancetrack/sections.py](dancetrack/sections.py) |
 | Stable Audio 3 API client (async submit/poll, disk cache) | [dancetrack/stable_audio.py](dancetrack/stable_audio.py) |
@@ -79,8 +80,9 @@ dance video ─┬─► ffmpeg: extract soundtrack ─► librosa: tempo, beats
 
 ### Prompts written for each video
 
-There are no prompt templates. Every Stable Audio prompt is written for the video in front of it,
-from what the app measures:
+There are no canned prompts. Every Stable Audio prompt is written for the video in front of it,
+from what the app measures, and laid out in the order Stability's prompt guide recommends (see
+*The prompt formula* below):
 
 - **The song.** Tempo and **key** (chroma analysis), loudness, brightness, how busy the drums are,
   and the level of each separated part, including whether there's a lead vocal. **AI listening**
@@ -94,9 +96,128 @@ from what the app measures:
 
 The **prompt writer** turns all of that into Stable Audio prompts: one sound per kind of move
 (the strongest kinds first, weighted by how hard the moves hit), a beat per style section shaped by
-how the dancer moves there, and a fill groove. The beats use the song's genre, instruments, tempo
-and key so they blend with it, and stay instrumental so the song's vocal stays on top. Every prompt
-can be rewritten and re-generated clip by clip in the **Studio** tab.
+how the dancer moves there, and a fill groove.
+
+Sound effects come from the dance's own culture. Each style has a sound vocabulary
+([styles.py](dancetrack/styles.py)) with a one-shot for each kind of move, and a separate sound for
+freezes (a hit held for 0.6 s or more):
+
+| Style | Example sounds |
+|---|---|
+| Hip-hop | vinyl scratch on a turn, boom-bap snare crack on an arm strike, 808 boom on a drop, record stop on a freeze |
+| Breaking | breakbeat kicks and funk snares, a scratch into a record stop on a freeze |
+| Waacking | disco string stabs and brass hits on the arm whips |
+| Popping | robotic electro zaps |
+| Vogue | sharp ballroom claps |
+
+The writer starts from that vocabulary and fits each sound to the song's genre, and to its key
+when the sound is tonal. A hip-hop routine to a hip-hop song gets hip-hop hits that sit in that
+production. Every prompt can be rewritten and re-generated clip by clip in the **Studio** tab.
+
+### Style sections: the song switches to the dance's style
+
+Where a style is danced, the song turns into that style, the way a crew's show edit does it: a
+hip-hop song becomes a ballroom track while they vogue, then hands back to the original. Over a
+song there are three section modes (`GenerateSettings.section_mode`):
+
+| Mode | What happens in a style section |
+|---|---|
+| `remix` (default) | The song's vocal carries on over a full instrumental in the dance's style, in the song's key and tempo. The song's own drums, bass and chords are muted there. This is how ballroom remixes of pop songs work: same vocal, new genre underneath |
+| `switch` | The same, and the vocal goes too, for a full switch to the dance's music |
+| `drums` | The song plays on and only its drums are swapped, for drums that follow its groove (below) |
+
+A remix is a full instrumental (`TrackType: Music`) in the section's dance style: its genre, its
+instruments and its production, at the song's tempo and in its key so the kept vocal sits on it.
+When the vocal stays, it's built around the groove with sparse chords, so the vocal has room. It
+keeps its own sound (it isn't shaped towards the song's drums), comes in on a bar line, hands back
+at the end of a bar, and is levelled to the song so nothing jumps. Example, vogue to choreo1's song:
+
+```
+TrackType: Music, a ballroom house instrumental, hard house kick, stuttering ballroom crash hits,
+sharp claps, deep bass, dramatic synth stabs, syncopated hits and hard stops, hard-hitting, fierce
+and dramatic, built around the groove with sparse chord stabs, building, punchy, polished club mix,
+in D minor, 130 BPM
+```
+
+If the song can't be split into parts, a remix replaces the whole song in its sections, vocal
+included. A video with no music is scored instead (see *Quiet fills* below).
+
+#### `drums` mode: beats that follow the song's groove
+
+In `drums` mode, and for the quiet fills, a beat is drums only, so the song's own bass, chords and
+vocal carry on, and it plays **the song's own groove**. The app measures where the song's drums
+hit, from the separated drum part laid over its beat grid
+([context.py](dancetrack/context.py), `drum_groove`):
+
+- **Kick:** on every beat (four-on-the-floor), syncopated, or on one and three.
+- **Snare or clap:** on two and four, half-time, or syncopated percussion between the beats.
+- **Hi-hats:** sixteenths, eighths, or off-beat only.
+- **Feel:** swung or straight, from how late the off-beat notes land.
+
+Those words become the beat's rhythm. Its mix follows the song's brightness, and its extra
+percussion is whatever the AI listening hears in the song, such as congas or claps. The dance
+comes in as the influence, plus one or two of its signature touches (Vogue's snapping claps,
+waacking's tambourine), and the dancer's energy sets the mood. Example, breaking to a breakbeat
+song:
+
+```
+TrackType: Instrument, a funk breakbeat drums and percussion track with a latin pop influence,
+congas, hand claps, chopped b-boy drum break, crisp snare with ghost notes, syncopated kick, snare
+on two and four, syncopated percussion, steady eighth-note hi-hats, straight groove, ...
+```
+
+The song's genre comes from AI listening (CLAP). It only leads the prompt when CLAP is fairly
+sure (0.3 or more). Its guesses are often unsure and lean towards a few labels whatever the song,
+so otherwise the dance's genre stays the base and the song's genre is the influence. The measured
+groove is used either way. With no song, the dance leads: its genre, its kit and the dancer's feel.
+
+The groove reading was checked on synthesised house, disco, boom-bap (swung), trap (half-time)
+and dembow patterns, where it reads all five correctly, and on real songs.
+
+### The prompt formula
+
+Both prompt writers (built-in, and Claude when an Anthropic key is set) fill in the same parts,
+and [prompt_formula.py](dancetrack/prompt_formula.py) puts them together in one fixed order, taken
+from [Stability's Stable Audio 3 prompt guide](https://stability.ai/guides/stable-audio-3-prompt-guide):
+
+```
+TrackType: <Music | Instrument | SFX>, a <genre> <subject> with a <influence> influence,
+<instruments>, <rhythm>, <mood>, <arrangement>, <production>, in <key>, <tempo> BPM
+```
+
+| Part | What goes in it |
+|---|---|
+| `TrackType` | `Music` for a full track (a remix section, or the music bed under a silent video), `Instrument` for a drums-only beat or fill, `SFX` for a one-shot |
+| Genre | One genre: the song's when the AI listening is sure of it, else the dance style's (*"boom bap hip-hop"*, *"disco"*) |
+| Influence | At most one: whichever of the song's and the dance's genres isn't leading, or an era (*"1970s funk"*) with no song. Left out when it's the same genre |
+| Instruments | At most six, most important first, each once (*"hand claps"* and *"crisp claps"* count as the same thing) |
+| Rhythm | Over a song, the song's measured groove (*"four-on-the-floor kick, snare on two and four"*); with no song, how the section is danced (*"syncopated hits and hard stops"*) |
+| Mood | The dancer's energy and the song's mood (*"hard-hitting, epic"*) |
+| Arrangement | How busy the song's drums are there, and *"building"* where it builds; *"sparse and stripped-back"* for a fill; for a one-shot, how it starts and ends (*"clean attack, dry, very fast decay"*) |
+| Production | Over a song, its brightness (*"warm, full mix"*); with no song, the style's recording character (*"warm analog 1970s recording"*) |
+| Key, tempo | Measured from the song. The key only goes on tonal parts; the tempo always goes last, as *"N BPM"* |
+
+What it leaves out on purpose:
+- stacked genres,
+- long instrument lists,
+- anything said twice,
+- negations. *"No vocals"* can pull in vocals, so it becomes *"instrumental"*, and other *"no ..."*
+  phrases are dropped.
+
+Prompts stay under 400 characters. A prompt typed in the Studio is kept as written; it gets the
+`TrackType` tag, the tempo (and the key on a full track) if it lacks them, and loses its *"no ..."*
+phrases.
+
+Examples from a waacking routine to an afrobeats song:
+
+```
+TrackType: Instrument, a disco drums and percussion track with an afrobeats influence, hand
+claps, tambourine, syncopated percussion, straight groove, hard-hitting, epic, busy and driving,
+warm, full mix, 113 BPM
+
+TrackType: SFX, a quick disco string swoop up into a hit, disco style, a single isolated
+one-shot, clean attack, dry, very fast decay, clean, punchy studio sound
+```
 
 ### Where Stable Audio 3 is used
 
@@ -105,15 +226,22 @@ can be rewritten and re-generated clip by clip in the **Studio** tab.
    Each clip is checked before use: if its high frequencies keep ringing after the hit (a
    cymbal-like wash) or it's harsh, it's generated once more with another seed. It's then cut to a
    tight one-shot (0.9 / 0.5 / 0.3 s) and set to a loudness relative to the song.
-2. **Section beats (text-to-audio).** For each style section, a beat at the song's tempo and key.
+2. **Style sections (text-to-audio).** For each style section, by default a full instrumental in
+   the dance's style that the song switches to, with the song's vocal kept on top (see *Style
+   sections* above). In `drums` mode, a drums-and-percussion part that plays the song's own groove
+   instead: the song's bass line, chords, melody and vocal keep playing under it and only its drums
+   give way; when Stable Audio adds a bass line or chords anyway (half of our test generations
+   did), Demucs splits the beat and only its drums are used. Sections danced in the same style
+   share one generation, so they share one kit, and a style that comes back costs nothing more.
    The song's and the generated beat's exact tempos are measured by fitting a line
    through their tracked beats (librosa's own tempo value is rounded enough to drift ~100 ms within a
    few bars). The beat is time-stretched to match, then slid against the song's rhythm
    (cross-correlation) so its kicks and snares land with the song's. With no music, it locks to a beat
    grid fitted to the dancer's hits. The original track is lowered under it.
-3. **Quiet fills (text-to-audio).** A neutral groove at the same tempo for stretches where the music
-   drops out but the dancer keeps moving, so the style sections still stand out. A video with no
-   music gets one continuous generated track.
+3. **Quiet fills (text-to-audio).** A stripped-back version of the same drums for stretches where
+   the music drops out but the dancer keeps moving, so the style sections still stand out. A video
+   with no music gets one continuous generated track in the dance style's music (*"TrackType:
+   Music"*), and the style's drums drop in on top of it where the style is danced.
 4. **Inpainting (optional).** Regenerates the section *inside the song itself* in the new style.
    Stability refuses copyrighted audio (HTTP 422), so this only works with royalty-free or your own
    tracks. If it's refused, the app falls back to layering a beat.
@@ -151,8 +279,8 @@ section the auto-mixer measures each stem against the generated beat:
 Then it applies mixing rules:
 - The lead vocal stays at full level, and the generated beat gets a gentle 2.5 kHz dip so the words cut through.
 - The original drums give way to the new kit, by 4–24 dB depending on the clash.
-- Bass goes down by up to 15 dB if the new beat brings its own low end.
-- Melody goes down only by as much as its overlap needs.
+- The new beat is drums only, so the bass line stays (1–3 dB lower to make room for the new
+  kick), and the chords and melody stay as they are.
 
 Sound effects duck everything except the vocal. The report lists every decision with its reason.
 You can switch to **Manual levels** for vocals, drums, bass and other.
@@ -166,8 +294,9 @@ Stable Audio renders bright, full-band, studio-clean audio, and each generation 
 record. Laid straight onto a phone-recorded song, it stands out. Each generated part is fitted to
 the song, and every part is fitted to the same target, so they also match each other:
 
-- **Same sound.** Beats and fills are EQ'd towards the long-term spectrum of the song's instrumental
-  (third-octave bands, linear-phase so nothing smears), and cut off where the song's own audio stops
+- **Same sound.** Beats and fills stand in for the song's drums, so they're EQ'd towards the
+  long-term spectrum of the song's own drums (third-octave bands, linear-phase so nothing smears),
+  and cut off where the song's own audio stops
   (often ~16 kHz after AAC encoding). Sound effects keep their character but lose any extra
   brightness, and a clearly pitched one is tuned to the song's key.
 - **Same timing.** Bar lines are found from the song (where the bass lands, where the chords
@@ -180,9 +309,8 @@ the song, and every part is fitted to the same target, so they also match each o
 - **Same punch.** The beat's kicks land on the song's kicks, so their peaks add up, and the final
   limiter would pull the whole section down 1–2 dB, vocal included. Instead, the beat alone is
   limited (at most 3 dB) wherever the section would peak above the song's own peaks there.
-- **Same production.** The prompt writer asks for one kit and sound palette across every section
-  beat. Only the feel changes from section to section. The fill groove is a stripped-back
-  version of the same palette.
+- **Same production.** Sections danced in the same style play one generation, so they share one
+  kit. The fill is a stripped-back version of the same drums.
 
 Checked on real cached Stable Audio generations over two clips:
 - the steps in loudness where a beat comes in or hands back went from as much as −2.1 / +1.3 dB to
@@ -196,8 +324,9 @@ The report's *Blending* line says what was done for each video.
 
 ### Stage-ready output
 
-- Stable Audio is asked for lossless WAV, and the prompt writers ask for production quality
-  (e.g. *"professional studio mix"*) alongside the per-video description.
+- Stable Audio is asked for lossless WAV, and every prompt names its production character
+  (*"warm analog 1970s recording"*, *"clean, punchy studio sound"*) alongside the per-video
+  description.
 - Generated beats are time-stretched with Rubber Band, which keeps transients sharp, instead of a
   phase vocoder.
 - Generated audio gets a 30 Hz high-pass (rumble eats PA headroom) and light 2:1 glue compression.
@@ -246,6 +375,15 @@ forearms spin round fast, about 7 radians per second on average over a waacking 
 for vogue. Its profile is calibrated on one clip, [Waacking.ogv](https://commons.wikimedia.org/wiki/File:Waacking.ogv)
 (JA'KNOWS, CC BY 3.0), so more waacking footage would make it more reliable. Its beat is 1970s disco
 and funk: four-on-the-floor, slap bass, string and brass stabs, claps.
+
+**How accurate is it?** Tested on 35 real clips it was never tuned on, checked by eye: openly
+licensed footage from Wikimedia Commons and Mixkit (`python scripts/fetch_eval_clips.py`, then
+`python scripts/eval_style.py --sheets`; sources and licences in `eval/clips/sources.csv`).
+Breaking is right about 9 times in 10, and vogue half the time: its floor work (dips, spins) is
+read as breaking. The few hip-hop and popping clips mostly went wrong, and there was no free footage
+of krump, waacking or house to test. So the app says when it isn't sure: under 60% confidence, or
+when the trained model disagrees, it asks you to check the **Dance style** pick. Of the guesses it
+was sure about, 91% were right; of the ones it flagged, 17%.
 
 **Where is it danced?** Each style also has a *movement signature* in [styles.py](dancetrack/styles.py).
 The app scores 2-second windows of the dance against the detected style's signature, and the
