@@ -9,12 +9,14 @@ from __future__ import annotations
 import hashlib
 import re
 import time
-from dataclasses import dataclass, field
+import copy
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable
 
 import librosa
 import numpy as np
+from pedalboard import time_stretch
 from scipy.ndimage import uniform_filter1d
 
 from .accents import AMOUNTS, Accent, _snap, select_accents
@@ -33,7 +35,7 @@ from .mixer import (
     restrict_to_regions,
 )
 from .mastering import (
-    LOUDNESS_TARGETS, MasterInfo, hit_loudness, limit_true_peak, limiter_gain, loudness_lufs, master, match_loudness, polish_generated,
+    LOUDNESS_TARGETS, MasterInfo, glue_mix, hit_loudness, limit_true_peak, limiter_gain, loudness_lufs, master, match_loudness, polish_generated,
     true_peak_db,
 )
 from .motion import Hit, MotionAnalysis, compute_motion, extract_landmarks, find_freezes
@@ -210,6 +212,11 @@ class GenerateSettings:
     # switch - the same, and the vocal gives way too;
     # drums  - the song plays on and only its drums are swapped for drums that follow its groove.
     section_mode: str = "remix"
+    # The soundtrack: edit - the dancer's song, restyled and accented; new - a new original track by
+    # Stable Audio 3 on the song's tempo, bar lines and breaks, so every hit still lands where the
+    # dancer put it. For a song that isn't royalty-free (Stability won't rewrite those): the song
+    # itself is never uploaded and isn't in the result.
+    soundtrack: str = "edit"
     base_level_in_section_db: float = -9.0
     fill_quiet: bool = True
     # When the dancer freezes: off (the music plays on) | cut (it stops dead) | tapestop (it winds
@@ -243,6 +250,7 @@ class Plan:
 
 
 def plan_generation(analysis: Analysis, settings: GenerateSettings) -> Plan:
+    new = settings.soundtrack == "new"
     regions = edit_regions(analysis, settings)
     sections = intersect_sections(settings.sections, regions, min_len=0.5)
     # Generated beats come in on the one and stop at the end of a bar, like a real arrangement.
@@ -259,13 +267,16 @@ def plan_generation(analysis: Analysis, settings: GenerateSettings) -> Plan:
     elif mode == "all":
         hits = editable
     else:  # gaps: hits the music doesn't already accent, plus every hit inside a style section
-        hits = [h for h in editable if h.in_section or not h.covered]
+        # (with a new track, the song's own accents are gone: any hit may get one)
+        hits = [h for h in editable if h.in_section or new or not h.covered]
 
     accents = select_accents(hits, analysis.tempo, analysis.grid, settings.sfx_amount)
     kinds = {describe_hit(analysis.motion, a.hit.time, a.hit.body_part, a.hit.strength)["move"] for a in accents}
     sound_estimate = min(MAX_SOUNDS, len(kinds))
     fills: list[Section] = []
-    if settings.fill_quiet:
+    if new:  # the new track's music bed runs through the whole video, bar line to bar line
+        fills = snap_to_bars(regions, analysis.bars, regions)
+    elif settings.fill_quiet:
         fills = snap_to_bars(intersect_sections(analysis.quiet, regions, min_len=1.5), analysis.bars, regions)
         if not analysis.music.silent:  # over a song, a fill only plays where no style beat does
             fills = subtract_sections(fills, sections, min_len=1.5)
@@ -295,8 +306,30 @@ def freeze_cuts(settings: GenerateSettings, freezes: list[Section]) -> list[tupl
 
 
 def edit_regions(analysis: Analysis, settings: GenerateSettings) -> list[Section]:
-    """The parts of the video the edit may touch (the whole video when none are set)."""
+    """The parts of the video the edit may touch (the whole video when none are set, or for a new
+    track, which is the whole soundtrack)."""
+    if settings.soundtrack == "new":
+        return [Section(0.0, analysis.duration)]
     return list(settings.edit_regions) or [Section(0.0, analysis.duration)]
+
+
+def new_track(analysis: Analysis, settings: GenerateSettings) -> bool:
+    """A new original track instead of the song (a video with no music gets one anyway)."""
+    return settings.soundtrack == "new" and not analysis.music.silent
+
+
+def _without_song(analysis: Analysis) -> Analysis:
+    """The analysis as a new track's generation sees it: the song's timing (tempo, beats, bar lines)
+    but no song to hear, shape to, split or upload, the way a video with no music is scored."""
+    view = copy.copy(analysis)
+    view.music = replace(analysis.music, silent=True)
+    view.key = None  # the new track isn't in the song's key: sounds aren't tuned to it
+    view.replaced_song = True
+    return view
+
+
+class _SongRefused(Exception):
+    """Stability refused the song as copyrighted part-way through an edit: it becomes a new track."""
 
 
 def whole_video(analysis: Analysis, regions: list[Section]) -> bool:
@@ -384,6 +417,9 @@ def mixdown(
     (it's slow) and only makes peaks safe, for quick listening in the studio.
     """
     mix, bus = render_mix(base, events, layers, sr, stems=stems, track_db=track_db, cuts=cuts, cut_style=cut_style)
+    if whole and not np.any(base):  # a new track: no mastered song to carry it, so glue it first
+        mix = glue_mix(mix, sr)
+        bus = mix.copy()
     spans = [(r.start, r.end) for r in regions]
     if whole and not preview:
         target = LOUDNESS_TARGETS.get(master_target) if master_target else None
@@ -414,6 +450,22 @@ def generate(
     progress: Progress | None = None,
     log: Callable[[str], None] | None = None,
 ) -> GenerateResult:
+    """Score the dance. If Stability refuses the song as copyrighted part-way through an edit, the
+    video gets a new track from the dance instead (the song's timing, none of the song)."""
+    try:
+        return _generate(analysis, settings, progress, log)
+    except _SongRefused:
+        result = _generate(analysis, replace(settings, soundtrack="new"), progress, log)
+        result.warnings.insert(0, switch_warning())
+        return result
+
+
+def _generate(
+    analysis: Analysis,
+    settings: GenerateSettings,
+    progress: Progress | None = None,
+    log: Callable[[str], None] | None = None,
+) -> GenerateResult:
     progress = progress or _noop
     notes: list[str] = []
 
@@ -421,6 +473,11 @@ def generate(
         notes.append(msg)
         (log or _noop)(msg)
 
+    # A new track: generated as for a video with no music, on the song's tempo and bar lines; the
+    # song is only listened to here, for where it drops back (its breaks), and never uploaded.
+    new = new_track(analysis, settings)
+    if new:
+        analysis = _without_song(analysis)
     style = get_style(settings.style_key or analysis.style_key, settings.extra_prompt)
     plan = plan_generation(analysis, settings)
     # The style of each section, so a routine that changes style mid-way gets music to match each part.
@@ -430,6 +487,9 @@ def generate(
     backend = make_backend(settings.backend)
     sr = SAMPLE_RATE
     base = load_audio(analysis.audio_path)
+    song = None
+    if new:  # the song is left out of the mix entirely
+        song, base = base, np.zeros_like(base)
     # Everything generated is levelled by perceived loudness (LUFS) against the song.
     song_lufs = loudness_lufs(base, sr)
     ref_lufs = song_lufs if (song_lufs is not None and song_lufs > -45 and not analysis.music.silent) else -16.0
@@ -492,7 +552,7 @@ def generate(
         used[spec.id] += 1
         lead = attack_time(audio, sr)  # start the sound early by its attack, so it peaks on the hit
         gain = settings.sfx_level_db + 20 * np.log10(0.6 + 0.4 * acc.hit.strength) + rng.uniform(-0.5, 0.5)
-        if acc.hit.covered:
+        if acc.hit.covered and not new:
             gain -= 2  # the music already accents this one
         events.append(SfxEvent(acc.time - lead, audio, gain, SOUND_WEIGHTS[spec.weight]["role"], spec.id, variant))
 
@@ -500,7 +560,7 @@ def generate(
     layers: list[Layer] = []
     mixes: list[SectionMix] = []
     manual = settings.stem_levels_db if settings.stem_mode == "manual" else None
-    inpaint_ok = settings.inpaint
+    inpaint_ok = settings.inpaint and not new
     warnings: list[str] = []
     if inpaint_ok and not analysis.music.silent and plan.sections:
         when = refused_before(analysis.audio_path)
@@ -545,7 +605,7 @@ def generate(
                 inpaint_ok = False
                 if getattr(e, "copyright", False):
                     remember_refusal(analysis.audio_path, str(e))
-                    warnings.append(refusal_warning())
+                    raise _SongRefused() from e  # first found out now: it becomes a new track
                 else:
                     say(f"Inpainting skipped ({e}). Using separately generated music instead.")
         if settings.section_beat or settings.inpaint:
@@ -606,6 +666,9 @@ def generate(
         layers[-1].audio = polish_generated(layers[-1].audio, sr)
         layers[-1].prompt, layers[-1].span, layers[-1].level_lufs = prompts.fill_prompt, (q.start, q.end), ref_lufs - 2
         layers[-1].meta = {**layers[-1].meta, "kind": "fill", "carve": False}
+        if new:  # on the song's beats; and it drops back where the song did (its breaks)
+            _lock_bed(layers[-1], song, np.asarray(analysis.grid, dtype=float), 60.0 / analysis.tempo, sr, say)
+            _follow_song(layers[-1], song, sr, 60.0 / analysis.tempo, depth_db=NEW_TRACK_FOLLOW_DB)
 
     followed = [l for l in layers if l.meta.get("guide")]
     if followed:
@@ -634,7 +697,7 @@ def generate(
                 "; beats come in on the one and hand back at the end of a bar, with level matched to the song")
              + _fit_note(layers))
     report = _report(backend, plan, events, layers, notes, mixes, info, settings, stems is not None, base, whole, prompts,
-                     blend, warnings)
+                     blend, warnings, soundtrack=_new_track_line(analysis, layers) if new else "")
     sound_info = {sp.id: {"prompt": sp.prompt, "weight": sp.weight, "used_for": sp.used_for} for sp in sounds}
     seed_ = StudioSeed(analysis, settings, base, stems, events, layers, palette, sound_info, ref_lufs,
                        list(plan.regions), whole, video_out, tone, list(plan.freezes))
@@ -958,6 +1021,7 @@ def _report(
     separated: bool = False, base: np.ndarray | None = None, whole: bool = True, prompts: PromptPlan | None = None,
     blend: str = "",
     warnings: list[str] | None = None,
+    soundtrack: str = "",
 ) -> str:
     by_role = {r: sum(e.role == r for e in events) for r in ROLES}
     role_text = ", ".join(f"{n} {r}" for r, n in by_role.items() if n) or "none"
@@ -965,6 +1029,7 @@ def _report(
     lines = [
         "### Result",
         *[line for w in (warnings or []) for line in (f"> **Warning:** {w}", "")],
+        *([f"- **Soundtrack:** {soundtrack}"] if soundtrack else []),
         f"- **Sound source:** {backend.name}",
         f"- **Edited parts:** {format_sections(plan.regions)}",
         f"- **Sound effects:** {len(events)} ({role_text}) on the strongest of {plan.candidates} candidate moves"
@@ -1027,13 +1092,123 @@ def _report(
     return "\n".join(lines)
 
 
+NEW_TRACK_FOLLOW_DB = 9.0  # how far a new track drops back where the song had a break
+
+
+def _low_onsets(audio: np.ndarray, start: float, sr: int) -> tuple[np.ndarray, np.ndarray]:
+    """The onset strength of `audio`'s low end (kick and bass, so off-beat hi-hats don't fool it),
+    with each frame's time once `audio` is placed at `start` s."""
+    import librosa
+
+    mono = audio.mean(axis=1) if audio.ndim == 2 else audio
+    low = librosa.feature.melspectrogram(y=mono.astype(np.float32), sr=sr, hop_length=256, n_mels=64, fmax=8000)[:10]
+    env = np.maximum(0.0, np.diff(np.log1p(low), axis=1)).sum(axis=0)
+    return start + (np.arange(len(env)) + 1) * 256 / sr, env
+
+
+def _lag_at(t: np.ndarray, env: np.ndarray, g: np.ndarray, period: float) -> float:
+    lags = np.arange(-0.5, 0.5, 0.01) * period
+    return float(lags[int(np.argmax([np.interp(g + lag, t, env).mean() for lag in lags]))])
+
+
+def beat_lag(audio: np.ndarray, start: float, grid: np.ndarray, period: float, sr: int) -> float | None:
+    """Where `audio` (placed at `start` s) puts its beats against `grid`: the lag, within half a beat
+    either way, at which its low end hits hardest. None when too little of it overlaps the grid to tell."""
+    t, env = _low_onsets(audio, start, sr)
+    g = grid[(grid > t[0] + period) & (grid < t[-1] - period)]
+    return _lag_at(t, env, g, period) if len(g) >= 8 else None
+
+
+def beat_drift(audio: np.ndarray, start: float, grid: np.ndarray, period: float, sr: int,
+               span: int = 8) -> list[tuple[float, float]]:
+    """beat_lag over a sliding window (`span` beats, half-overlapping): (time, lag) pairs, unwrapped,
+    so a track running slightly fast or slow shows as lags that slide steadily one way."""
+    t, env = _low_onsets(audio, start, sr)
+    g = grid[(grid > t[0] + period) & (grid < t[-1] - period)]
+    out = [(float(g[i:i + span].mean()), _lag_at(t, env, g[i:i + span], period))
+           for i in range(0, len(g) - span + 1, span // 2)]
+    if not out:
+        return []
+    lags = np.unwrap(np.array([l for _, l in out]), period=period)
+    return [(w, float(l)) for (w, _), l in zip(out, lags)]
+
+
+def _fit_drift(drift: list[tuple[float, float]], period: float) -> tuple[float, float] | None:
+    """A line (lag = a + b * time) through `drift`, ignoring windows that disagree by more than a
+    sixth of a beat (a break, a fill). None with too few windows to trust."""
+    if len(drift) < 3:
+        return None
+    w, l = np.array(drift).T
+    keep = np.ones(len(w), dtype=bool)
+    for _ in range(2):
+        b, a = np.polyfit(w[keep], l[keep], 1)
+        keep = np.abs(l - (a + b * w)) < period / 6
+        if keep.sum() < 3:
+            return None
+    b, a = np.polyfit(w[keep], l[keep], 1)
+    return float(a), float(b)
+
+
+BED_DRIFT_MAX = 0.06  # a bed off the song's tempo by more than this (6%) isn't stretched to it
+
+
+def _lock_bed(layer: Layer, song: np.ndarray, grid: np.ndarray, period: float, sr: int, say: Callable[[str], None]) -> None:
+    """Put a new track's beats where the song had its own, measured on this machine, for its whole
+    length: Stable Audio only roughly keeps a prompted tempo (a 130 BPM bed can run at 132, ~100 ms
+    adrift every few bars), and the loop phase is a guess (an off-beat hi-hat can pass for the beat).
+    So: stretch it to the song's tempo, then shift it onto the song's beats."""
+    fit = _fit_drift(beat_drift(layer.audio, layer.start, grid, period, sr), period)
+    if fit is not None and 0.001 < abs(fit[1]) < BED_DRIFT_MAX:
+        # lag grows by b per second of song: the bed's beats come every period * (1 + b), so play it
+        # (1 + b) times as fast. Rubber Band keeps the drums sharp; the pitch stays put.
+        rate = 1.0 + fit[1]
+        stretched = time_stretch(np.ascontiguousarray(layer.audio.T, dtype=np.float32), sr, float(rate))
+        layer.audio = np.ascontiguousarray(np.asarray(stretched).T, dtype=np.float32)
+        layer.meta = {**layer.meta, "tempo_fix": round((rate - 1) * 100, 2)}
+        say(f"The new track ran {abs(rate - 1) * 100:.1f}% {'slow' if rate > 1 else 'fast'} against the song "
+            "and was stretched to its tempo.")
+    mine = beat_lag(layer.audio, layer.start, grid, period, sr)
+    theirs = beat_lag(song, 0.0, grid, period, sr)
+    if mine is None or theirs is None:
+        return
+    shift = theirs - mine
+    if abs(shift) < 0.01:
+        return
+    n = int(round(abs(shift) * sr))
+    if shift > 0 or layer.start + shift >= 0:  # later, or earlier but still after 0:00
+        layer.start += shift
+    else:  # would start before 0:00: trim its head instead
+        layer.audio = layer.audio[n:]
+    layer.meta = {**layer.meta, "lock_ms": round(shift * 1000)}
+    say(f"The new track's beat was {abs(shift) * 1000:.0f} ms {'early' if shift > 0 else 'late'} against the song's, "
+        "so it was moved to land on it.")
+
+
+def _new_track_line(analysis: Analysis, layers: list[Layer]) -> str:
+    """The report's word on a new track: what of the song it kept (its timing) and what it didn't."""
+    dip = max((l.meta.get("follow_db", 0.0) for l in layers if l.meta.get("kind") == "fill"), default=0.0)
+    return ("a **new track from the dance**, written by Stable Audio 3 for this routine. Your song isn't in it and "
+            f"was never uploaded: only its timing was kept, {analysis.tempo:.0f} BPM and its bar lines, so every hit "
+            "still lands where the dancer put it"
+            + (f", and the track drops back (up to {dip:.0f} dB) where the song had its breaks" if dip >= 1 else ""))
+
+
 def refusal_warning(when: str | None = None) -> str:
-    """What to tell the user when Stability refuses a song as copyrighted (now, or `when` before)."""
+    """What to tell the user when Stability refused a song as copyrighted before (`when`) and they
+    still chose to edit it."""
     said = f"Stability AI refused this song on {when}" if when else "Stability AI refused to inpaint this song"
     return (f"**{said}:** it matched copyrighted music, and Stability only rewrites music you have the rights "
             "to." + (" It wasn't sent again." if when else "")
-            + " The style sections use separately generated music instead. For inpainting, use a royalty-free "
-            "track, your own, or one made with Stable Audio.")
+            + " Editing it, the style sections use separately generated music instead of inpainting. Or choose "
+            "**New track from the dance** under Soundtrack: an original track on the song's beats.")
+
+
+def switch_warning() -> str:
+    """What to tell the user when an edit became a new track because Stability refused the song."""
+    return ("**Stability AI refused this song:** it matched copyrighted music, and Stability only rewrites music you "
+            "have the rights to. So this video got a **new track from the dance** instead: an original track on the "
+            "song's tempo and beats, with the song left out. Set Soundtrack back to *Edit my song* to keep the song "
+            "(without inpainting).")
 
 
 def rhythm_guide_of(settings: GenerateSettings) -> dict | None:
@@ -1116,7 +1291,9 @@ def summary_markdown(analysis: Analysis, settings: GenerateSettings) -> str:
     lines = [
         f"**Video:** {fmt_time(a.duration)} · dancer tracked in {a.motion.detected_ratio:.0%} of frames",
         f"**Tempo:** {a.tempo:.0f} BPM ({tempo_note})",
-        f"**Hits:** {len(hits)} found: {len(hits) - gaps} already land on a sound in the music, **{gaps} are gaps** to fill",
+        (f"**Hits:** {len(hits)} found, on the song's beat grid: the new track is built on it"
+         if new_track(a, settings) else
+         f"**Hits:** {len(hits)} found: {len(hits) - gaps} already land on a sound in the music, **{gaps} are gaps** to fill"),
         f"**Style beats** (where the style is danced most clearly, chosen automatically): "
         f"{', '.join(f'{fmt_time(s.start)}-{fmt_time(s.end)}' for s in settings.sections) or 'none in the parts being edited'}",
         f"**Quiet but moving:** {', '.join(f'{fmt_time(q.start)}-{fmt_time(q.end)}' for q in a.quiet) or 'none'}",
@@ -1126,10 +1303,14 @@ def summary_markdown(analysis: Analysis, settings: GenerateSettings) -> str:
         f"**Generating with the current settings:** about {plan.api_calls} Stable Audio calls "
         f"(~{plan.api_calls * 8} credits, ${plan.api_calls * 0.08:.2f}; repeats come from the cache for free)",
     ]
-    if settings.inpaint and plan.sections and not a.music.silent:
-        when = refused_before(a.audio_path)
-        if when:
-            lines.insert(0, f"**Warning: inpainting won't work with this song.** {refusal_warning(when)}")
+    when = refused_before(a.audio_path) if not a.music.silent else None
+    if new_track(a, settings):
+        lines.insert(0, "**Soundtrack: a new track from the dance.** Stable Audio 3 writes an original track for "
+                        f"this routine on your song's tempo ({a.tempo:.0f} BPM) and bar lines, so every hit still lands. "
+                        "Your song isn't uploaded and isn't in the result."
+                        + (f" (Chosen because Stability refused this song as copyrighted on {when}.)" if when else ""))
+    elif settings.inpaint and plan.sections and when:
+        lines.insert(0, f"**Warning: inpainting won't work with this song.** {refusal_warning(when)}")
     guess = getattr(a, "style", None)
     if guess is not None:
         why = ", ".join(guess.reasons) if guess.reasons else ""

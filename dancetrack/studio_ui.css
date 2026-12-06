@@ -224,3 +224,12 @@
 .st-empty-title { font-size: 20px; font-weight: 600; }
 .st-fader { accent-color: var(--subtle); }
 .st-video { border-radius: 4px; }
+
+/* Voice sketch */
+.st-voice { display: flex; flex-direction: column; gap: 6px; margin: 6px 0; padding: 8px; border: 1px dashed var(--line2); border-radius: 4px; }
+.st-voice .st-row { align-items: center; gap: 8px; flex-wrap: wrap; }
+.st-rec-on { background: #E5484D; color: #fff; border-color: #E5484D; animation: st-pulse 1.2s ease-in-out infinite; }
+@keyframes st-pulse { 50% { opacity: 0.65; } }
+.st-v-follow-l { display: inline-flex; align-items: center; gap: 4px; }
+.st-v-follow { width: 90px; }
+.st-notes { display: flex; align-items: center; gap: 6px; margin: 4px 0; }

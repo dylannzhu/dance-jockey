@@ -91,6 +91,23 @@ def polish_generated(audio: np.ndarray, sr: int = SAMPLE_RATE, carve_vocals: boo
     return np.ascontiguousarray(out.T, dtype=np.float32)
 
 
+def glue_mix(mix: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+    """Bus compression for a mix that is all generated (a new track, no song under it).
+
+    A song brings its own mastering, so its peaks sit ~8-9 dB above its loudness; raw generated
+    drums and SFX sit ~15 dB above, and the final limiter can't make up that much without
+    squashing them (a measured new track mastered for stage reached -14 LUFS of -11 at the
+    limiter's 8 dB cap). 3:1 from 3 dB under the mix's RMS, fast enough to catch a kick, brings
+    it to about -12 LUFS with half the limiting.
+    """
+    active = mix[np.abs(mix).max(axis=1) > 1e-4]
+    if not active.size:
+        return mix
+    rms_db = _db(float(np.sqrt(np.mean(np.square(active)))))
+    comp = Pedalboard([Compressor(threshold_db=rms_db - 3, ratio=3, attack_ms=5, release_ms=120)])
+    return np.ascontiguousarray(comp(np.ascontiguousarray(mix.T, dtype=np.float32), sr).T, dtype=np.float32)
+
+
 def limiter_gain(
     x: np.ndarray, sr: int = SAMPLE_RATE, ceiling_db: float = TRUE_PEAK_CEILING,
     lookahead_ms: float = 5.0, release_ms: float = 80.0,

@@ -6,6 +6,8 @@ const S = {
   state: null, pps: 60, sel: new Set(), snap: "beat", busy: 0, queue: Promise.resolve(),
   drag: null, raf: 0, root: null, follow: true, lastPreview: "", fitted: false,
   sideTab: "create", draft: { prompt: "", kind: "hit", weight: "medium", seconds: 8 }, dragItem: null,
+  // Voice sketch: the take (base64 WAV for the server, a URL to listen back), what it is, how closely to keep it.
+  voice: { b64: "", url: "", seconds: 0, kind: "auto", follow: 0.5 }, recorder: null,
 };
 // Bright hues that glow on the near-black studio but stay easy to tell apart.
 const COLORS = ["#F0479A", "#4D9FFF", "#9B6BFF", "#3EC6E0", "#F5A524", "#34D399", "#FF7A59", "#C084FC"];
@@ -15,11 +17,13 @@ const KINDS = [
   ["hit", "One-shot hit", "A single hit for a move: boom, clap, whoosh-hit, glass smash… Lands on the sound-effects lane."],
   ["loop", "Loop / beat", "A beat or musical loop, stretched to the song's tempo and starting on its first beat."],
   ["sound", "Sound / texture", "Anything longer, kept whole: risers, ambience, a vocal chop, a crowd cheer, a synth swell."],
+  ["voice", "Voice sketch", "Record an idea: sing or hum a tune, or beatbox, clap or tap a rhythm. Then say what it should become. Stable Audio 3 keeps your timing (and your melody) and changes the sound, at the song's tempo and key."],
 ];
 const IDEAS = {
   hit: ["deep cinematic boom with sub drop", "crisp finger snap, dry", "glass shatter impact", "punchy 808 kick with short tail"],
   loop: ["funky breakbeat drums with open hi-hats", "dark trap beat, rolling hi-hats, heavy 808", "afrobeats percussion groove, shakers and congas", "deep house groove, warm bass"],
   sound: ["rising white-noise riser, 4 seconds, building tension", "stadium crowd cheering and clapping", "airy synth swell, dreamy pad", "vinyl rewind scratch"],
+  voice: ["warm Rhodes electric piano playing this melody", "punchy boom-bap drum kit, dusty and swung", "funky slap bass line", "acid 303 synth lead, squelchy"],
 };
 const ORIG_H = 52;
 const SNAPS = [["off", "Snap: off"], ["hits", "Snap: dance hits"], ["beat", "Snap: beat"], ["half", "Snap: 1/2 beat"], ["quarter", "Snap: 1/4 beat"]];
@@ -783,8 +787,11 @@ function renderCreate(box) {
     '<div class="st-muted st-small">' + esc(kindInfo[2]) + "</div>" +
     '<textarea class="st-c-prompt" rows="3" placeholder="e.g. ' + esc(IDEAS[d.kind][0]) + '">' + esc(d.prompt) + "</textarea>" +
     '<div class="st-ideas">' + IDEAS[d.kind].map((t) => '<button class="st-idea" title="Use this idea">' + esc(t) + "</button>").join("") + "</div>" +
+    (d.kind === "voice" ? voiceHtml() : "") +
+    (st.notes ? '<label class="st-notes st-muted st-small"><input type="checkbox" class="st-c-notes"' + (st.use_notes ? " checked" : "") +
+      "> Add my music notes: <i>" + esc(st.notes) + "</i></label>" : "") +
     '<div class="st-row st-c-opts">' +
-    (d.kind === "hit"
+    (d.kind === "voice" ? "" : d.kind === "hit"
       ? '<label class="st-muted">Weight <select class="st-c-weight">' + [["heavy", "Heavy (big moves)"], ["medium", "Medium"], ["light", "Light (small moves)"]]
         .map(([v, l]) => '<option value="' + v + '"' + (v === d.weight ? " selected" : "") + ">" + l + "</option>").join("") + "</select></label>"
       : '<label class="st-muted">Length <input class="st-c-seconds" type="number" min="1" max="30" step="0.5" value="' + d.seconds + '"> s</label>' +
@@ -816,6 +823,9 @@ function renderCreate(box) {
   if (w) w.onchange = () => (d.weight = w.value);
   const sec = q(".st-c-seconds", box);
   if (sec) sec.onchange = () => (d.seconds = Math.max(1, Math.min(30, +sec.value || 8)));
+  if (d.kind === "voice") bindVoice(box);
+  const notes = q(".st-c-notes", box);
+  if (notes) notes.onchange = () => send({ op: "use_notes", on: notes.checked }, "Saving…");
   q(".st-c-go", box).onclick = () => generate(false);
   q(".st-c-go-place", box).onclick = () => generate(true);
   qa(".st-asset", box).forEach((n) => {
@@ -832,11 +842,113 @@ function generate(place) {
   const d = S.draft;
   if (!d.prompt.trim()) { setStatus("Describe the sound you want first.", "error"); q(".st-c-prompt").focus(); return; }
   const op = { op: "create", prompt: d.prompt, kind: d.kind, weight: d.weight, seconds: d.seconds };
+  if (d.kind === "voice") {
+    if (!S.voice.b64) { setStatus("Record or upload your take first.", "error"); return; }
+    Object.assign(op, { audio: S.voice.b64, voice_kind: S.voice.kind, follow: S.voice.follow });
+  }
   if (place) op.place_at = currentTime();
   const who = S.state.backend === "stability" ? "Stable Audio 3" : "the offline generator";
   send(op, "Asking " + who + " for '" + d.prompt.slice(0, 40) + (d.prompt.length > 40 ? "…" : "") + "'…").then(() => {
     if (S.state && !S.state.error) { d.prompt = ""; renderSide(); }
   });
+}
+
+// ------------------------------------------------------------------------------------ voice sketch
+
+function voiceHtml() {
+  const v = S.voice, recording = !!S.recorder;
+  const kinds = [["auto", "Auto-detect"], ["tune", "A tune"], ["beat", "A beat"]];
+  return '<div class="st-voice">' +
+    '<div class="st-row">' +
+    '<button class="st-btn st-v-rec' + (recording ? " st-rec-on" : "") + '">' + (recording ? "■ Stop" : "● Record") + "</button>" +
+    '<button class="st-btn st-v-up" title="Use an audio file instead">Upload…</button>' +
+    '<input class="st-v-file" type="file" accept="audio/*" hidden>' +
+    (recording ? '<span class="st-muted st-small">Recording… sing, hum, beatbox or tap</span>'
+      : v.url ? '<button class="st-btn st-v-play" title="Listen back">▶</button><span class="st-muted st-small">Your take · ' + v.seconds.toFixed(1) + " s</span>"
+      : '<span class="st-muted st-small">A few seconds is enough. Up to 30 s.</span>') +
+    "</div>" +
+    '<div class="st-row"><label class="st-muted">It\'s <select class="st-v-kind">' +
+    kinds.map(([k, l]) => '<option value="' + k + '"' + (k === v.kind ? " selected" : "") + ">" + l + "</option>").join("") + "</select></label>" +
+    '<label class="st-muted st-v-follow-l">Keep my take <span class="st-small">loose</span>' +
+    '<input class="st-v-follow" type="range" min="0" max="1" step="0.05" value="' + v.follow + '"><span class="st-small">tight</span></label></div>' +
+    "</div>";
+}
+
+function bindVoice(box) {
+  const v = S.voice;
+  q(".st-v-rec", box).onclick = () => (S.recorder ? S.recorder.stop() : startRecording());
+  const file = q(".st-v-file", box);
+  q(".st-v-up", box).onclick = () => file.click();
+  file.onchange = async () => { if (file.files[0]) await takeAudio(await file.files[0].arrayBuffer()); };
+  const play = q(".st-v-play", box);
+  if (play) play.onclick = () => audition(v.url);
+  q(".st-v-kind", box).onchange = (e) => (v.kind = e.target.value);
+  q(".st-v-follow", box).oninput = (e) => (v.follow = +e.target.value);
+}
+
+async function startRecording() {
+  let stream;
+  try {
+    // Raw input: echo cancelling and noise suppression would smear beatboxing and soft humming.
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+  } catch (e) {
+    setStatus("Couldn't open the microphone: " + (e && e.message ? e.message : e) + ". Allow mic access, or upload a file.", "error");
+    return;
+  }
+  const rec = new MediaRecorder(stream), chunks = [];
+  rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+  rec.onstop = async () => {
+    stream.getTracks().forEach((t) => t.stop());
+    S.recorder = null;
+    clearTimeout(rec._limit);
+    await takeAudio(await new Blob(chunks, { type: rec.mimeType }).arrayBuffer());
+  };
+  rec.start();
+  rec._limit = setTimeout(() => rec.state === "recording" && rec.stop(), 30000);
+  S.recorder = rec;
+  setStatus("Recording… press Stop when you're done.", "busy");
+  renderSide();
+}
+
+// Any recording or file -> mono 32 kHz 16-bit WAV (small enough to send, plenty for a sketch).
+async function takeAudio(buf) {
+  try {
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const decoded = await ctx.decodeAudioData(buf);
+    ctx.close();
+    const sr = 32000, seconds = Math.min(decoded.duration, 30);
+    const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(seconds * sr)), sr);
+    const src = off.createBufferSource();
+    src.buffer = decoded;
+    src.connect(off.destination);
+    src.start();
+    const pcm = (await off.startRendering()).getChannelData(0);
+    const wav = encodeWav(pcm, sr);
+    if (S.voice.url) URL.revokeObjectURL(S.voice.url);
+    Object.assign(S.voice, { b64: toBase64(wav), url: URL.createObjectURL(new Blob([wav], { type: "audio/wav" })), seconds });
+    setStatus("Got your take (" + seconds.toFixed(1) + " s). Now say what it should become and press Generate.", "ok");
+  } catch (e) {
+    setStatus("Couldn't read that audio: " + (e && e.message ? e.message : e), "error");
+  }
+  renderSide();
+}
+
+function encodeWav(pcm, sr) {
+  const buf = new ArrayBuffer(44 + pcm.length * 2), v = new DataView(buf);
+  const str = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+  str(0, "RIFF"); v.setUint32(4, 36 + pcm.length * 2, true); str(8, "WAVE"); str(12, "fmt ");
+  v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, sr, true);
+  v.setUint32(28, sr * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data");
+  v.setUint32(40, pcm.length * 2, true);
+  for (let i = 0; i < pcm.length; i++) v.setInt16(44 + 2 * i, Math.max(-1, Math.min(1, pcm[i])) * 0x7fff, true);
+  return buf;
+}
+
+function toBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
 }
 
 function renderSounds(box) {

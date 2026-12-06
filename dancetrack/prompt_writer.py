@@ -505,7 +505,10 @@ def builtin_plan(context: dict, style: Style, tempo: float, note: str = "") -> P
             rhythm=", ".join(groove_words) or "minimal supportive groove", mood=song_mood or style.mood,
             arrangement="sparse and stripped-back", notes=notes, production=song_mix, bpm=tempo,
         ))
-    if silent:
+    if silent and context["song"].get("replaced"):
+        read = (f"A new track from the dance: a {style.genre or style.name} score at the song's {tempo:.0f} BPM, "
+                "on its bar lines, from the movement.")
+    elif silent:
         read = f"No music in the video: building a {style.genre or style.name} score at {tempo:.0f} BPM from the movement."
     else:
         heard = (song_genre if sure else f"{song_genre} (unsure, so the {style.name} sound leads)") if song_genre else "an unclear genre"

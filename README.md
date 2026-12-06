@@ -1,13 +1,188 @@
 # DanceTrack Editor
 
-Upload a dance video and the app **recognises the dance style** (vogue, hip-hop, krump, breaking,
-popping, house, waacking) from the dancer's movement, then re-scores the soundtrack in that style using
-**Stable Audio 3**. It finds every hit in the choreography and fills the ones the music misses with
-generated sound effects, brings in a beat in the detected style where it's danced most clearly
-(locked to the song's tempo and key), and gives a groove to stretches where the dancer keeps moving
-but the music goes quiet. A routine that changes style mid-way gets a matching beat for each part.
+**Score a dance from the dance itself.** Drop in a dance video and DanceTrack Editor reads the
+choreography: every hit, every freeze, and every change of style. Then **Stable Audio 3** builds the
+music around it. It puts sound effects on the hits, switches the music to the dance's style where
+that style is danced, and cuts the music on the freezes. Everything stays locked to your song's
+tempo, bar lines and key. You get a mastered track, the video, **stems, a one-shot kit and MIDI**
+to finish the track in Ableton, Logic or FL.
 
-Built for the Music Hackspace London hackathon (Dec 2026), Stability AI track.
+Built for the Music Hackspace London hackathon (5–6 Dec 2026), Stability AI track.
+
+<!-- Live demo: add the Hugging Face Space link here once it's deployed (see "Deploying" below). -->
+
+---
+
+## Why a producer would use it
+
+When you score for dance, the music has to answer the body. A crew's show mix, a competition
+edit or a choreography video needs an impact on the drop, a scratch on the turn, silence on the
+freeze and a genre switch when the dancer switches style. Doing that by hand means scrubbing video
+frame by frame and marking hits. Then you have to find or make sounds that fit the song's key,
+tempo and production.
+
+DanceTrack Editor does the spotting and the first draft, and leaves the creative decisions to you:
+
+- **The dance is the brief.** Hits, freezes and styles are read from the dancer's body by pose
+  tracking. You don't describe them.
+- **Everything lands in time.** Sounds and beats are locked to the song's tempo, bar lines and key,
+  and come in on the one.
+- **The sounds come from the dance's culture.** Breaking gets breakbeats and a record stop on a
+  freeze, waacking gets disco string stabs, and popping gets electro zaps. Each one is fitted to
+  your song's genre.
+- **The draft is fully editable.** Every sound is a clip in the **Studio** that you can move, trim,
+  re-prompt or replace. Then you export it to your DAW.
+- **You can get cleared music when you need it.** If the routine was made to a song you can't use,
+  **New track from the dance** writes an original track on the same tempo and beats, so every hit
+  still lands.
+- **You can sketch with your voice.** Hum a melody or beatbox a rhythm, then say what it should
+  become ("warm Rhodes", "dusty boom-bap kit"). Stable Audio 3 keeps your timing and melody.
+
+---
+
+## What it does
+
+### 1. Reads the dance and the song
+
+| It finds | How |
+|---|---|
+| **Hits**: every sharp stop in the movement | Pose tracking (33 body points). Each hit gets a strength and a move type: drop, jump landing, turn, arm strike or snap, hands framing the face, stomp, body hit |
+| **Freezes**: a hit held still for 1.5 beats or more | Stillness measured relative to that dancer's own range of movement |
+| **Dance style**: vogue, hip-hop, krump, breaking, popping, house, waacking | A classifier trained on real dance video. It works from the movement alone, section by section, so a routine that changes style gets matching music in each part |
+| **The song**: tempo, beat grid, bar lines, key, energy, drum groove | librosa analysis. AI listening ([CLAP](https://huggingface.co/laion/clap-htsat-unfused)) guesses the genre, mood and instruments |
+| **The song's parts**: vocals, drums, bass, other | [Demucs](https://github.com/facebookresearch/demucs) source separation, cached after the first run |
+
+The timeline shows the hits, freezes (hatched) and style sections before you generate anything.
+
+### 2. Builds the music with Stable Audio 3
+
+| Part | What you hear |
+|---|---|
+| **Hit sounds** | A palette of up to three one-shots per video (heavy, medium, light) from the style's sound vocabulary, fitted to the song's genre and, for pitched sounds, tuned to its key. Only the strongest moves get a sound, spaced so they land: **Minimal**, **Balanced** or **Busy** |
+| **Style beats** | Where a style is danced, the song switches to it, the way a crew's show edit does. By default the song's **vocal carries on over a new instrumental in the dance's genre**, in the song's key and tempo, then hands back to the original on a bar line |
+| **Quiet fills** | A stripped-back groove for stretches where the music drops out but the dancer keeps moving |
+| **Freeze edits** | **When the dancer freezes**: *Music plays on*, *Music cuts out* (the hit lands, then silence), or *Tape stop* (the music winds down like a turntable losing power). The music comes back in time when the dancer moves, and the hit sounds still play into the silence |
+| **New track from the dance** | An original track for the whole video, written in the dance's style, on the song's tempo and bar lines. It drops back (up to 9 dB) where the song had breaks. The song is only measured on your machine: it is never uploaded and isn't in the result |
+| **Inpainting** (optional) | Regenerates a section *inside the song itself* in the new style. Royalty-free or your own tracks only (see *Known limits*) |
+
+Style beats have three modes:
+
+| Mode | In a style section |
+|---|---|
+| `remix` (default) | The song's vocal over a full instrumental in the dance's style |
+| `switch` | The vocal goes too, for a full switch to the dance's music |
+| `drums` | The song plays on, and only its drums are swapped for a beat that plays **the song's own groove** (kick pattern, snare placement, hi-hat subdivision, swing, all measured from the song) |
+
+The sound vocabulary for each style:
+
+| Style | Example sounds |
+|---|---|
+| Hip-hop | vinyl scratch on a turn, boom-bap snare crack on an arm strike, 808 boom on a drop, record stop on a freeze |
+| Breaking | breakbeat kicks and funk snares, a scratch into a record stop on a freeze |
+| Waacking | disco string stabs and brass hits on the arm whips; 1970s disco and funk beat |
+| Popping | robotic electro zaps |
+| Vogue | sharp ballroom claps; ballroom house beat |
+
+### 3. Puts the movement straight into the audio (audio-to-audio)
+
+A text prompt can only describe a rhythm. The **Rhythm guide** gives Stable Audio 3 the rhythm
+itself as audio, so the beats it generates hit where the guide hits:
+
+- **Beats follow → The dancer's hits.** The choreography becomes the rhythm of the beat.
+- **Beats follow → Your recorded rhythm.** Beatbox, clap or tap a bar or two. It's fitted to the
+  song's tempo and looped from the bar line.
+- **How tightly** sets the balance. Tight keeps more of the guide's rhythm, and loose gives Stable
+  Audio more freedom. **Hear the guide** plays exactly what Stable Audio will hear, free, before you
+  spend credits.
+
+**Voice sketch** (in the Studio's **✨ Create** panel) works the same way for any idea. Sing, hum or
+whistle a tune, or beatbox, clap or tap a rhythm. Then type what it should become, for example
+*"warm Rhodes electric piano playing this melody"*, *"funky slap bass line"* or *"punchy boom-bap
+drum kit, dusty and swung"*. The take is trimmed, fitted to the song's tempo and sent with the
+song's key. The result keeps your timing (and melody) with the new sound.
+
+### 4. Mixes it like an engineer would
+
+- **Keeps the vocal and removes the clash.** For each style section the auto-mixer measures every
+  stem of the song against the new beat: frequency overlap, whether the drum hits line up, and how
+  present the stem is. The lead vocal stays at full level, and the new beat gets a gentle 2.5 kHz
+  dip so the words cut through. The original drums go down by 4–24 dB depending on the clash, and
+  the bass goes down 1–3 dB to make room for the new kick. The report gives the reason for every
+  decision. Prefer your own levels? Switch to **Manual levels**.
+- **Makes generated audio sound like part of the song.** Beats are EQ'd towards the song's own
+  drum sound and cut off where the song's audio stops (often ~16 kHz on phone-recorded, AAC-encoded
+  audio). They come in on a bar line and crossfade with equal-power curves, and they're
+  level-matched so nothing jumps. Measured on real generations: the level steps at the changes went
+  from up to ±2 dB to within about ±1 dB, and beats went from up to 13 dB too bright to within
+  2–4 dB of the song's spectrum.
+- **Leaves untouched parts untouched.** Outside **Parts to edit**, the audio stays bit-for-bit
+  identical to the original.
+- **Masters for the room.** **Stage** (−11 LUFS), **Battle / club** (−9 LUFS) or **Reference**
+  (−14 LUFS), each through a look-ahead true-peak limiter at −1 dBTP so it plays cleanly through a
+  PA. Generated audio gets a 30 Hz high-pass and light 2:1 glue compression. Beats are stretched
+  with Rubber Band to keep transients sharp.
+
+### 5. Studio: work on the draft like a session
+
+Every generated sound, beat and fill is a clip on a timeline, over the original song split into
+vocals, drums, bass and other. You can:
+
+- move, split, trim, copy and paste clips;
+- draw volume lines and fades, and mute or solo tracks;
+- snap to the dance hits, the beat, or ½ and ¼ beats;
+- swap a sound, or rewrite its prompt and get a new take from Stable Audio.
+
+In **✨ Create**, you prompt Stable Audio 3 for something new: a **one-shot hit**, a **loop or
+beat** (stretched to the song's tempo), a **sound or texture** (a riser, crowd, vocal chop or
+swell) or a **voice sketch**. Then you drag it onto the timeline. The preview mix updates after
+every edit.
+
+---
+
+## What you take home
+
+| Output | What it is |
+|---|---|
+| **Edited track** | 24-bit WAV, mastered to the target you chose |
+| **Video** | The dance with the new soundtrack (320 kbps AAC) |
+| **Generated layer only** | Just the new sounds as a WAV, same timing and level, for its own fader on a sound desk |
+| **MIDI** | The dance's rhythm and arrangement, to play with your own sounds (below) |
+| **Export for DAW** (zip) | One WAV per track, each starting at 0:00 and unmastered, at its mix level, so dropping them all in at bar 1 rebuilds the mix. Also the one-shot kit for a sampler, with each file named by its MIDI note, plus `hits.mid`, a reference mix, and a README with the tempo, key and **every prompt used**, so you can generate more in the same style |
+
+The MIDI file (**Download MIDI** in the Studio includes your edits):
+
+| MIDI track | What's on it |
+|---|---|
+| Dancer hits | Every move the dancer hits, exactly when it lands, on a General MIDI drum map (drops on the kick, arm strikes on the snare, turns on a crash). Velocity is how hard the move hits, and each note is named after its move |
+| Dancer hits (on the grid) | The same, snapped to the song's 16th notes |
+| Sound effects (Kit) | The sound effects as placed: one note per kit sound from C3, with velocity from the clip's volume |
+| Style beats / Fills / Your sounds | One note per clip, as long as the clip, to trigger your own loops on the same arrangement |
+
+It carries the tempo, 4/4, and a marker at each style section. 0:00 is the start of the video, so
+it lines up with the exported audio. The MIDI holds the dance's rhythm and the placed sounds, not
+the notes of the generated music (Stable Audio generates audio).
+
+---
+
+## Walkthrough
+
+1. **Upload a video.** For best results use one dancer, full body in frame and a steady camera.
+   The analysis starts on its own. The timeline shows the hits, freezes and style sections, and the
+   summary names the style and how sure the app is about it.
+2. **Check the Dance style.** If it's wrong, pick the right one and the music follows. Add **Music
+   notes** if you have a direction (*"dark and cinematic, heavy 808s"*).
+3. **Choose the Soundtrack.** *Edit my song* restyles and accents your song. *New track from the
+   dance* writes an original track on its tempo and beats.
+4. **Choose Parts to edit**, for example `0:15-0:45, 1:20-1:50`, or **Edit whole video**.
+5. **Optional: set the Rhythm guide** to the dancer's hits or your own recorded rhythm.
+6. **Generate draft.** Listen, and read the report: it explains every sound and mix decision.
+7. **Open the Studio** to adjust, re-prompt and add sounds.
+8. **Export** the mastered track and video, the MIDI, or the full DAW package.
+
+Under **Generation settings** and **Mix & master** you can set which hits get a sound and how
+many, how loud they are, what happens on freezes, the stem levels and the loudness target.
+
+---
 
 ## Quick start
 
@@ -19,13 +194,17 @@ copy .env.example .env      # then put your key in STABILITY_API_KEY
 python main.py              # open http://127.0.0.1:7860
 ```
 
-There is no separate ffmpeg install: `imageio-ffmpeg` bundles one. The MediaPipe pose model
-downloads to `models/` the first time you analyze a video.
+You don't need to install ffmpeg separately: `imageio-ffmpeg` bundles it. The pose model downloads
+to `models/` the first time you analyse a video.
 
-**No key, or saving credits?** Choose **Offline demo sounds** in the app. The whole pipeline runs with
-synthesised drums, so you can test without spending credits.
+**No key, or saving credits?** Choose **Sound source → Offline demo sounds**. The whole pipeline
+runs with synthesised drums, so you can try every feature for free.
 
-Command line, for testing without the UI:
+**Cost.** Each new Stable Audio generation is 8 credits ($0.08). The app shows an estimate before
+you generate and the actual spend afterwards. Every request is cached, so re-running with the same
+settings and **Seed** is free. Change the seed to re-roll the sounds.
+
+**Command line** (no UI):
 
 ```powershell
 python -m dancetrack.cli dance.mp4 --offline                     # style detected from the dance
@@ -33,7 +212,43 @@ python -m dancetrack.cli dance.mp4 --sections "0:42-1:05" --prompt "dark, cinema
 python -m dancetrack.cli dance.mp4 --style breaking --offline    # override the detection
 ```
 
-## How it works
+---
+
+## Known limits
+
+- **Style detection is good but not perfect.** On dancers it never trained on, it gets 75% right
+  (every style 71–82%). On a harder set of 78 real-world clips it averages 61%. **Vogue is the weak
+  spot**: it got 0 of 27 vogue clips right, because there's very little varied vogue footage to
+  train on. Below 60% confidence the app says it's unsure, and you can override the style at any
+  time.
+- **Copyrighted songs.** Stability refuses copyrighted audio for inpainting (refused requests cost
+  nothing). The app remembers the refusal for that song and switches to **New track from the
+  dance**. Being accepted isn't a rights check: you still need the rights to any song you upload.
+- **One dancer works best.** With several people in frame, the pose tracker can jump between them.
+  The app detects those jumps and ignores the fake hits they cause, but a single, clearly visible
+  dancer gives the cleanest hits.
+- **Stem separation is slow the first time.** On a CPU it takes about as long as the song, then
+  it's cached.
+- **Voice sketches aren't retuned.** If a sung tune seems to be in a different key from the song,
+  the app warns you instead of changing it.
+
+## Demo tips
+
+- Pre-generate your demo once before presenting. After that it's served from the cache, so it plays
+  instantly and costs nothing.
+- For the strongest before and after, use a royalty-free track with **inpainting** on, and play the
+  original and the edit one after the other.
+- With a song that isn't royalty-free, pick **New track from the dance** and play the original next
+  to the new track: the hits land on both.
+
+---
+
+## Under the hood
+
+For developers and anyone who wants the details.
+
+<details>
+<summary><b>Pipeline and code map</b></summary>
 
 ```
 dance video ─┬─► ffmpeg: extract soundtrack ─► librosa: tempo, beats, onsets, loudness
@@ -58,142 +273,49 @@ dance video ─┬─► ffmpeg: extract soundtrack ─► librosa: tempo, beats
 
 | Step | Code |
 |---|---|
-| Pose tracking, hit detection, movement features | [dancetrack/motion.py](dancetrack/motion.py) |
+| Pose tracking, hit and freeze detection, movement features | [dancetrack/motion.py](dancetrack/motion.py) |
 | Tempo, beats, onsets, quiet stretches, beat-matching generated loops | [dancetrack/music.py](dancetrack/music.py) |
-| Dance styles: movement signatures + the music each style is danced to | [dancetrack/styles.py](dancetrack/styles.py) |
-| Recognising the dance style (whole video and per section) | [dancetrack/style_detect.py](dancetrack/style_detect.py) |
+| Dance styles: movement signatures, sound vocabulary, the music each style is danced to | [dancetrack/styles.py](dancetrack/styles.py) |
+| Recognising the dance style (whole video and per section) | [dancetrack/style_detect.py](dancetrack/style_detect.py), [dancetrack/style_model.py](dancetrack/style_model.py) |
 | AI listening: genre / mood / instrument tags (CLAP) | [dancetrack/listening.py](dancetrack/listening.py) |
-| Measured context: song key, parts, energy; what each move is | [dancetrack/context.py](dancetrack/context.py) |
+| Measured context: key, parts, energy, drum groove; what each move is | [dancetrack/context.py](dancetrack/context.py) |
 | Prompt writing, per video | [dancetrack/prompt_writer.py](dancetrack/prompt_writer.py) |
-| The prompt formula: part order, one genre, no negations | [dancetrack/prompt_formula.py](dancetrack/prompt_formula.py) |
+| The prompt formula | [dancetrack/prompt_formula.py](dancetrack/prompt_formula.py) |
 | Which moves get a sound | [dancetrack/accents.py](dancetrack/accents.py) |
-| Section parsing and auto-suggesting style sections | [dancetrack/sections.py](dancetrack/sections.py) |
+| Section parsing and auto-suggested style sections | [dancetrack/sections.py](dancetrack/sections.py) |
+| Rhythm guide (audio-to-audio from the dancer's hits or a recording) | [dancetrack/rhythm_guide.py](dancetrack/rhythm_guide.py) |
+| Voice sketch | [dancetrack/voice_sketch.py](dancetrack/voice_sketch.py) |
 | Stable Audio 3 API client (async submit/poll, disk cache) | [dancetrack/stable_audio.py](dancetrack/stable_audio.py) |
 | Generation backends (Stability API, offline synth) | [dancetrack/backends.py](dancetrack/backends.py) |
-| AI source separation (Demucs htdemucs, cached stems) | [dancetrack/stems.py](dancetrack/stems.py) |
-| Auto-mixer: which parts of the song stay loud, and why | [dancetrack/automix.py](dancetrack/automix.py) |
+| Source separation (Demucs htdemucs, cached stems) | [dancetrack/stems.py](dancetrack/stems.py) |
+| Auto-mixer | [dancetrack/automix.py](dancetrack/automix.py) |
 | One-shot trimming, per-stem levels, layering | [dancetrack/mixer.py](dancetrack/mixer.py) |
 | Blending: tone and bandwidth matching, tuning to the key | [dancetrack/blend.py](dancetrack/blend.py) |
-| Stage mastering: LUFS loudness, true-peak limiter | [dancetrack/mastering.py](dancetrack/mastering.py) |
+| Mastering: LUFS loudness, true-peak limiter | [dancetrack/mastering.py](dancetrack/mastering.py) |
+| Studio timeline and Create panel | [dancetrack/studio.py](dancetrack/studio.py), [dancetrack/studio_ui.js](dancetrack/studio_ui.js) |
+| MIDI and DAW export | [dancetrack/daw_export.py](dancetrack/daw_export.py) |
 | Orchestration: `analyze()` and `generate()` | [dancetrack/pipeline.py](dancetrack/pipeline.py) |
 | Gradio UI | [main.py](main.py) |
 
-### Prompts written for each video
+</details>
+
+<details>
+<summary><b>How the prompts are written</b></summary>
 
 There are no canned prompts. Every Stable Audio prompt is written for the video in front of it,
-from what the app measures, and laid out in the order Stability's prompt guide recommends (see
-*The prompt formula* below):
+from what the app measures:
 
-- **The song.** Tempo and **key** (chroma analysis), loudness, brightness, how busy the drums are,
-  and the level of each separated part, including whether there's a lead vocal. **AI listening**
-  ([CLAP](https://huggingface.co/laion/clap-htsat-unfused), an open audio-text model running
-  locally) guesses the genre, mood and instruments, with a probability for each guess.
-- **The dancer.** Every move that gets a sound is classified from the pose track: a drop, a jump
-  landing, a turn, an arm strike or snap, hands framing the face, a stomp, a body hit. Each comes
-  with how hard it is, how fast the dancer came into it, and how long they hold it after (a freeze).
-  Each style section gets its energy, how staccato or flowing it is, which part of the body leads,
-  and how much is floorwork.
+- **The song.** Tempo, key, loudness, brightness, how busy the drums are, the level of each
+  separated part (including whether there's a lead vocal), and CLAP's genre, mood and instrument
+  guesses with a probability for each.
+- **The dancer.** Each move that gets a sound, with how hard it hits, how fast the dancer came into
+  it and how long they hold it. Each style section gets its energy, how staccato or flowing it is,
+  which part of the body leads, and how much is floorwork.
 
-The **prompt writer** turns all of that into Stable Audio prompts: one sound per kind of move
-(the strongest kinds first, weighted by how hard the moves hit), a beat per style section shaped by
-how the dancer moves there, and a fill groove.
-
-Sound effects come from the dance's own culture. Each style has a sound vocabulary
-([styles.py](dancetrack/styles.py)) with a one-shot for each kind of move, and a separate sound for
-freezes (a hit held for 0.6 s or more):
-
-| Style | Example sounds |
-|---|---|
-| Hip-hop | vinyl scratch on a turn, boom-bap snare crack on an arm strike, 808 boom on a drop, record stop on a freeze |
-| Breaking | breakbeat kicks and funk snares, a scratch into a record stop on a freeze |
-| Waacking | disco string stabs and brass hits on the arm whips |
-| Popping | robotic electro zaps |
-| Vogue | sharp ballroom claps |
-
-The writer starts from that vocabulary and fits each sound to the song's genre, and to its key
-when the sound is tonal. A hip-hop routine to a hip-hop song gets hip-hop hits that sit in that
-production. Every prompt can be rewritten and re-generated clip by clip in the **Studio** tab.
-
-### MIDI for producers
-
-Every generated track comes with a MIDI file (under the result, and **Download MIDI** in the Studio
-to include your edits), to remix the dance with your own sounds:
-
-| MIDI track | What's on it |
-|---|---|
-| Dancer hits | every move the dancer hits, exactly when it lands, on a General MIDI drum map (drops on the kick, arm strikes on the snare, turns on a crash); velocity = how hard it hits; each note named with its move |
-| Dancer hits (on the grid) | the same, snapped to the song's 16th notes |
-| Sound effects (Kit) | the sound effects as placed (one note per kit sound from C3, velocity from the clip's volume) |
-| Style beats / Fills / Your sounds (clips) | one note per clip, as long as the clip, to trigger your own loops on the same arrangement |
-
-It carries the tempo, 4/4 and a marker at each style section; 0:00 is the start of the video, so it
-lines up with the exported audio. **Export for DAW** adds the stems and the kit's samples.
-
-### Style sections: the song switches to the dance's style
-
-Where a style is danced, the song turns into that style, the way a crew's show edit does it: a
-hip-hop song becomes a ballroom track while they vogue, then hands back to the original. Over a
-song there are three section modes (`GenerateSettings.section_mode`):
-
-| Mode | What happens in a style section |
-|---|---|
-| `remix` (default) | The song's vocal carries on over a full instrumental in the dance's style, in the song's key and tempo. The song's own drums, bass and chords are muted there. This is how ballroom remixes of pop songs work: same vocal, new genre underneath |
-| `switch` | The same, and the vocal goes too, for a full switch to the dance's music |
-| `drums` | The song plays on and only its drums are swapped, for drums that follow its groove (below) |
-
-A remix is a full instrumental (`TrackType: Music`) in the section's dance style: its genre, its
-instruments and its production, at the song's tempo and in its key so the kept vocal sits on it.
-When the vocal stays, it's built around the groove with sparse chords, so the vocal has room. It
-keeps its own sound (it isn't shaped towards the song's drums), comes in on a bar line, hands back
-at the end of a bar, and is levelled to the song so nothing jumps. Example, vogue to choreo1's song:
-
-```
-TrackType: Music, a ballroom house instrumental, hard house kick, stuttering ballroom crash hits,
-sharp claps, deep bass, dramatic synth stabs, syncopated hits and hard stops, hard-hitting, fierce
-and dramatic, built around the groove with sparse chord stabs, building, punchy, polished club mix,
-in D minor, 130 BPM
-```
-
-If the song can't be split into parts, a remix replaces the whole song in its sections, vocal
-included. A video with no music is scored instead (see *Quiet fills* below).
-
-#### `drums` mode: beats that follow the song's groove
-
-In `drums` mode, and for the quiet fills, a beat is drums only, so the song's own bass, chords and
-vocal carry on, and it plays **the song's own groove**. The app measures where the song's drums
-hit, from the separated drum part laid over its beat grid
-([context.py](dancetrack/context.py), `drum_groove`):
-
-- **Kick:** on every beat (four-on-the-floor), syncopated, or on one and three.
-- **Snare or clap:** on two and four, half-time, or syncopated percussion between the beats.
-- **Hi-hats:** sixteenths, eighths, or off-beat only.
-- **Feel:** swung or straight, from how late the off-beat notes land.
-
-Those words become the beat's rhythm. Its mix follows the song's brightness, and its extra
-percussion is whatever the AI listening hears in the song, such as congas or claps. The dance
-comes in as the influence, plus one or two of its signature touches (Vogue's snapping claps,
-waacking's tambourine), and the dancer's energy sets the mood. Example, breaking to a breakbeat
-song:
-
-```
-TrackType: Instrument, a funk breakbeat drums and percussion track with a latin pop influence,
-congas, hand claps, chopped b-boy drum break, crisp snare with ghost notes, syncopated kick, snare
-on two and four, syncopated percussion, steady eighth-note hi-hats, straight groove, ...
-```
-
-The song's genre comes from AI listening (CLAP). It only leads the prompt when CLAP is fairly
-sure (0.3 or more). Its guesses are often unsure and lean towards a few labels whatever the song,
-so otherwise the dance's genre stays the base and the song's genre is the influence. The measured
-groove is used either way. With no song, the dance leads: its genre, its kit and the dancer's feel.
-
-The groove reading was checked on synthesised house, disco, boom-bap (swung), trap (half-time)
-and dembow patterns, where it reads all five correctly, and on real songs.
-
-### The prompt formula
-
-Both prompt writers (built-in, and Claude when an Anthropic key is set) fill in the same parts,
-and [prompt_formula.py](dancetrack/prompt_formula.py) puts them together in one fixed order, taken
-from [Stability's Stable Audio 3 prompt guide](https://stability.ai/guides/stable-audio-3-prompt-guide):
+Both prompt writers (the built-in one, and Claude when an Anthropic key is set) fill in the same
+parts, and [prompt_formula.py](dancetrack/prompt_formula.py) assembles them in the order
+[Stability's Stable Audio 3 prompt guide](https://stability.ai/guides/stable-audio-3-prompt-guide)
+recommends:
 
 ```
 TrackType: <Music | Instrument | SFX>, a <genre> <subject> with a <influence> influence,
@@ -202,28 +324,31 @@ TrackType: <Music | Instrument | SFX>, a <genre> <subject> with a <influence> in
 
 | Part | What goes in it |
 |---|---|
-| `TrackType` | `Music` for a full track (a remix section, or the music bed under a silent video), `Instrument` for a drums-only beat or fill, `SFX` for a one-shot |
-| Genre | One genre: the song's when the AI listening is sure of it, else the dance style's (*"boom bap hip-hop"*, *"disco"*) |
-| Influence | At most one: whichever of the song's and the dance's genres isn't leading, or an era (*"1970s funk"*) with no song. Left out when it's the same genre |
-| Instruments | At most six, most important first, each once (*"hand claps"* and *"crisp claps"* count as the same thing) |
-| Rhythm | Over a song, the song's measured groove (*"four-on-the-floor kick, snare on two and four"*); with no song, how the section is danced (*"syncopated hits and hard stops"*) |
-| Mood | The dancer's energy and the song's mood (*"hard-hitting, epic"*) |
-| Arrangement | How busy the song's drums are there, and *"building"* where it builds; *"sparse and stripped-back"* for a fill; for a one-shot, how it starts and ends (*"clean attack, dry, very fast decay"*) |
-| Production | Over a song, its brightness (*"warm, full mix"*); with no song, the style's recording character (*"warm analog 1970s recording"*) |
-| Key, tempo | Measured from the song. The key only goes on tonal parts; the tempo always goes last, as *"N BPM"* |
+| `TrackType` | `Music` for a full track, `Instrument` for a drums-only beat or fill, `SFX` for a one-shot |
+| Genre | One genre: the song's when CLAP is fairly sure (0.3 or more), else the dance style's |
+| Influence | At most one: whichever of the song's and the dance's genres isn't leading, or an era with no song |
+| Instruments | At most six, most important first, no duplicates |
+| Rhythm | Over a song, its measured groove (*"four-on-the-floor kick, snare on two and four"*); with no song, how the section is danced |
+| Mood | The dancer's energy and the song's mood |
+| Arrangement | How busy the drums are, *"building"* where it builds; for a one-shot, its envelope (*"clean attack, dry, very fast decay"*) |
+| Production | Over a song, its brightness; with no song, the style's recording character (*"warm analog 1970s recording"*) |
+| Key, tempo | Measured from the song. The key goes only on tonal parts; the tempo always goes last |
 
-What it leaves out on purpose:
-- stacked genres,
-- long instrument lists,
-- anything said twice,
-- negations. *"No vocals"* can pull in vocals, so it becomes *"instrumental"*, and other *"no ..."*
-  phrases are dropped.
+The formula deliberately leaves out stacked genres, long instrument lists, repetition and negations.
+*"No vocals"* can pull vocals in, so it becomes *"instrumental"*. Prompts stay under 400
+characters. A prompt you type in the Studio is kept as written, apart from adding the `TrackType`
+tag and the tempo (and key) if they're missing.
 
-Prompts stay under 400 characters. A prompt typed in the Studio is kept as written; it gets the
-`TrackType` tag, the tempo (and the key on a full track) if it lacks them, and loses its *"no ..."*
-phrases.
+Examples. Vogue over choreo1's song (remix mode):
 
-Examples from a waacking routine to an afrobeats song:
+```
+TrackType: Music, a ballroom house instrumental, hard house kick, stuttering ballroom crash hits,
+sharp claps, deep bass, dramatic synth stabs, syncopated hits and hard stops, hard-hitting, fierce
+and dramatic, built around the groove with sparse chord stabs, building, punchy, polished club mix,
+in D minor, 130 BPM
+```
+
+Waacking over an afrobeats song (drums mode, and a one-shot):
 
 ```
 TrackType: Instrument, a disco drums and percussion track with an afrobeats influence, hand
@@ -234,221 +359,110 @@ TrackType: SFX, a quick disco string swoop up into a hit, disco style, a single 
 one-shot, clean attack, dry, very fast decay, clean, punchy studio sound
 ```
 
-### Where Stable Audio 3 is used
+</details>
 
-1. **Sound palette (text-to-audio).** Up to three short generations, one per sound in the palette
-   (heavy, medium or light), reused on every move assigned to it with slight pitch variations.
-   Each clip is checked before use: if its high frequencies keep ringing after the hit (a
-   cymbal-like wash) or it's harsh, it's generated once more with another seed. It's then cut to a
+<details>
+<summary><b>Where Stable Audio 3 is used</b></summary>
+
+1. **Sound palette (text-to-audio).** Up to three short generations, reused on every move assigned
+   to them with slight pitch variations. Each clip is checked before use. If its highs keep ringing
+   after the hit or it sounds harsh, it's regenerated once with another seed. Then it's cut to a
    tight one-shot (0.9 / 0.5 / 0.3 s) and set to a loudness relative to the song.
-2. **Style sections (text-to-audio).** For each style section, by default a full instrumental in
-   the dance's style that the song switches to, with the song's vocal kept on top (see *Style
-   sections* above). In `drums` mode, a drums-and-percussion part that plays the song's own groove
-   instead: the song's bass line, chords, melody and vocal keep playing under it and only its drums
-   give way; when Stable Audio adds a bass line or chords anyway (half of our test generations
-   did), Demucs splits the beat and only its drums are used. Sections danced in the same style
-   share one generation, so they share one kit, and a style that comes back costs nothing more.
-   The song's and the generated beat's exact tempos are measured by fitting a line
-   through their tracked beats (librosa's own tempo value is rounded enough to drift ~100 ms within a
-   few bars). The beat is time-stretched to match, then slid against the song's rhythm
-   (cross-correlation) so its kicks and snares land with the song's. With no music, it locks to a beat
-   grid fitted to the dancer's hits. The original track is lowered under it.
-3. **Quiet fills (text-to-audio).** A stripped-back version of the same drums for stretches where
-   the music drops out but the dancer keeps moving, so the style sections still stand out. A video
-   with no music gets one continuous generated track in the dance style's music (*"TrackType:
-   Music"*), and the style's drums drop in on top of it where the style is danced.
-4. **Inpainting (optional).** Regenerates the section *inside the song itself* in the new style.
-   Stability refuses copyrighted audio (HTTP 422), so this only works with royalty-free or your own
-   tracks. If it's refused, the app falls back to separately generated music and says so in a
-   warning at the top of the report. The refusal is remembered for that song (by its content, in
-   `cache/stable_audio/refused/`), so it isn't uploaded again, and the estimate shown before
-   generating warns that inpainting won't work with it. Refused requests cost no credits. Being
-   accepted isn't a rights check: you still need the rights to the song.
+2. **Style sections (text-to-audio).** A full instrumental in the dance's style (remix and switch
+   modes), or a drums-only part playing the song's groove (drums mode). In drums mode, if Stable
+   Audio adds bass or chords anyway, Demucs splits the beat and only its drums are used. Sections
+   danced in the same style share one generation, so they share one kit. The exact tempo of the
+   song and of the beat is measured by fitting a line through their tracked beats. The beat is
+   time-stretched to match, then aligned by cross-correlation so its kicks and snares land with the
+   song's. With no music, it locks to a beat grid fitted to the dancer's hits.
+3. **Quiet fills and music beds (text-to-audio).** A stripped-back version of the same drums for
+   quiet stretches. A video with no music gets one continuous track in the dance style's music, with
+   the style's drums on top where the style is danced.
+4. **Rhythm guide and voice sketch (audio-to-audio).** The dancer's hits, a recorded rhythm or a
+   sung idea goes in as audio, so the result keeps its timing (and melody).
+5. **Inpainting (optional).** Regenerates a section inside the song itself. Stability refuses
+   copyrighted audio (HTTP 422). The refusal is remembered by the song's content in
+   `cache/stable_audio/refused/`, so the song isn't uploaded again, and next time **Soundtrack**
+   starts on *New track from the dance*.
 
-Every request is cached in `cache/stable_audio/`, keyed by its exact parameters. Re-running with the same
-settings and seed is free; change the **Seed** to get new sounds. Each new generation is 8 credits
-($0.08). The app shows an estimate before you generate and the actual spend afterwards.
+Every request is cached in `cache/stable_audio/`, keyed by its exact parameters.
 
-### Not every move gets a sound
+</details>
 
-A dancer produces a detectable "hit" every few hundred milliseconds. A sound on each one turns
-into noise; a 23-second vogue clip has about 60. [accents.py](dancetrack/accents.py) picks the
-moments an audience would point at:
-- Only the strongest moves qualify.
-- Moves are taken strongest first, with a minimum gap counted in beats.
-- Inside style sections the generated beat already carries the rhythm, so the bar is higher there.
-- A hit within ~35 ms before or 60 ms after a beat is nudged onto it, so the sound locks into the groove.
-- The big impact sound is limited to one every two bars.
+<details>
+<summary><b>Choosing hits, detecting freezes, handling several dancers</b></summary>
 
-**How many sound effects** sets the amount: *Minimal* (≈5 on that clip), *Balanced* (≈9, the
-default) or *Busy* (≈20).
+**Not every move gets a sound.** A dancer produces a detectable hit every few hundred
+milliseconds (a 23-second vogue clip has about 60), and a sound on each one turns into noise.
+[accents.py](dancetrack/accents.py) picks the moments an audience would point at. Moves are taken
+strongest first, with a minimum gap counted in beats. The bar is higher inside style sections,
+where the beat already carries the rhythm. A hit within ~35 ms before or 60 ms after a beat is
+nudged onto it, and the big impact sound is limited to one every two bars. *Minimal*, *Balanced*
+and *Busy* give about 5, 9 and 20 sounds on that clip.
 
-### Freezes stop the music
+**Freezes** ([motion.py](dancetrack/motion.py), `find_freezes`). A freeze is a hit the dancer stops
+dead on and holds for at least 1.5 beats. "Still" is relative to the dancer, because tracker jitter
+never reaches zero. Holds longer than 8 beats mid-video don't count (that's someone standing
+around), unless they run to the end as a final pose. Holds where the tracker switched person are
+skipped.
 
-In a crew's show mix, the music cuts out when the dancers hit a freeze and slams back in when they
-move. **When the dancer freezes** does that edit automatically, so the dancer's body controls the
-track itself and not only the sounds on top of it:
-- *Music plays on* (default) leaves the song alone.
-- *Music cuts out* lets the hit land, then drops the music 40 ms later.
-- *Tape stop* winds the music down from the hit, slower and lower, like a turntable losing power.
+**Several people in frame.** MediaPipe tracks one person and sometimes jumps between dancers, which
+would look like impossibly fast movement. The track is split wherever the hips jump more than ~0.6
+torso lengths in a frame, single-frame glitches are filtered, and hits that rely on frames with no
+pose are dropped.
 
-The music keeps running underneath while it's silent, so it comes back exactly where the dance is.
-Only the music stops: the song and the generated beats. Sound effects still play, so a hit lands
-into the silence. Studio previews and exports keep the cuts.
+**Measuring the song's groove** ([context.py](dancetrack/context.py), `drum_groove`). The separated
+drum part is laid over the beat grid to read the kick (four-on-the-floor, syncopated, one and
+three), the snare (two and four, half-time, syncopated), the hi-hats (16ths, 8ths, off-beat) and the
+swing. Checked on synthesised house, disco, swung boom-bap, half-time trap and dembow patterns (all
+five read correctly) and on real songs.
 
-A freeze is a hit the dancer stops dead on and holds for at least 1.5 beats
-(`find_freezes` in [motion.py](dancetrack/motion.py)):
-- **Stillness is relative to the dancer.** Pose-tracker jitter never lets the measured speed reach
-  zero, so "still" means slower than a quarter of the dancer's fast moves, or slower than they move
-  a quarter of the time, whichever is higher.
-- **Shorter holds don't count.** They're usually poses the dancer moves through, and cutting the
-  music on each would chop the song up.
-- **A hold longer than 8 beats isn't a freeze mid-video,** unless it runs to the end of the video
-  as a final pose. It's someone standing around.
-- **Tracker switches are skipped.** If the tracker switches person during a hold, it may be
-  following a bystander standing still, so that hold is skipped.
+</details>
 
-Freezes show as hatched bands on the timeline, and the plan lists them before you generate.
+<details>
+<summary><b>Style detection: training data and accuracy</b></summary>
 
-### Keeping the vocal, losing the clash (auto-mix)
-
-Before mixing, the original song is split into **vocals, drums, bass and other** with
-[Demucs](https://github.com/facebookresearch/demucs), a neural source-separation model. This takes
-about the length of the song on a CPU the first time, and is cached after that. For every style
-section the auto-mixer measures each stem against the generated beat:
-
-- **Spectral overlap:** how much of the stem's energy sits in the same frequency bands as the new
-  beat. Sounds in the same band mask each other.
-- **Rhythmic agreement (drums):** whether the original drum hits line up with the generated ones.
-- **Presence:** a stem that's barely there is left alone.
-
-Then it applies mixing rules:
-- The lead vocal stays at full level, and the generated beat gets a gentle 2.5 kHz dip so the words cut through.
-- The original drums give way to the new kit, by 4–24 dB depending on the clash.
-- The new beat is drums only, so the bass line stays (1–3 dB lower to make room for the new
-  kick), and the chords and melody stay as they are.
-
-Sound effects duck everything except the vocal. The report lists every decision with its reason.
-You can switch to **Manual levels** for vocals, drums, bass and other.
-
-The mixer only ever adds the *difference* a level change makes, so audio outside the sections, and
-everything outside **Parts to edit**, stays bit-for-bit identical to the original.
-
-### Making generated audio sound like part of the song
-
-Stable Audio renders bright, full-band, studio-clean audio, and each generation sounds like its own
-record. Laid straight onto a phone-recorded song, it stands out. Each generated part is fitted to
-the song, and every part is fitted to the same target, so they also match each other:
-
-- **Same sound.** Beats and fills stand in for the song's drums, so they're EQ'd towards the
-  long-term spectrum of the song's own drums (third-octave bands, linear-phase so nothing smears),
-  and cut off where the song's own audio stops
-  (often ~16 kHz after AAC encoding). Sound effects keep their character but lose any extra
-  brightness, and a clearly pitched one is tuned to the song's key.
-- **Same timing.** Bar lines are found from the song (where the bass lands, where the chords
-  change). A beat fades in over a fraction of a beat and arrives on the one. It hands back over the
-  last half beat before a bar line.
-- **Same level.** Inside a section, the beat plus what's left of the song under it plays as loud as
-  the song did there. The beat fades in as the song's drums fade out, along matched (equal-power)
-  curves, so there is no dip mid-change. Where the song drops away (a break, a stop before a drop),
-  the beat drops with it instead of playing straight through.
-- **Same punch.** The beat's kicks land on the song's kicks, so their peaks add up, and the final
-  limiter would pull the whole section down 1–2 dB, vocal included. Instead, the beat alone is
-  limited (at most 3 dB) wherever the section would peak above the song's own peaks there.
-- **Same production.** Sections danced in the same style play one generation, so they share one
-  kit. The fill is a stripped-back version of the same drums.
-
-Checked on real cached Stable Audio generations over two clips:
-- the steps in loudness where a beat comes in or hands back went from as much as −2.1 / +1.3 dB to
-  within about ±1 dB (worst −1.2 dB),
-- every beat starts exactly on a bar line,
-- no clicks at the edges,
-- beats sound like the song to within 2–4 dB across the spectrum (they were up to 13 dB too bright),
-  and like each other to within 2–4.5 dB.
-
-The report's *Blending* line says what was done for each video.
-
-### Stage-ready output
-
-- Stable Audio is asked for lossless WAV, and every prompt names its production character
-  (*"warm analog 1970s recording"*, *"clean, punchy studio sound"*) alongside the per-video
-  description.
-- Generated beats are time-stretched with Rubber Band, which keeps transients sharp, instead of a
-  phase vocoder.
-- Generated audio gets a 30 Hz high-pass (rumble eats PA headroom) and light 2:1 glue compression.
-- The full track is mastered to a loudness target: **Stage −11 LUFS**, **Battle/club −9**, or
-  **Reference −14**. The limiter is a look-ahead true-peak limiter at **−1 dBTP**, so nothing
-  clips on a PA or after encoding.
-- When only some parts are edited, the loudness is left alone. Only the edited parts are
-  peak-limited, so they splice cleanly into the untouched original.
-- Outputs are a **24-bit WAV**, the video with **320 kbps AAC**, and a **generated-only WAV**
-  with the same timing and level, for a sound desk that wants the new layer on its own fader.
-
-### Hit detection with several people in frame
-
-MediaPipe tracks one person at a time and sometimes jumps between dancers. A jump like that would
-look like impossibly fast movement and create fake hits, so the track is split wherever the hips
-jump more than ~0.6 torso lengths in a frame, and each stretch is analysed separately. Single-frame
-joint glitches are filtered out, and hits that rely on frames where no pose was found are dropped.
-
-### Style detection
-
-**Which style is it?** Decided from the moves alone. The music plays no part, because the app may
-restyle the music to fit the dance. [style_model.py](dancetrack/style_model.py) is a classifier
-trained on real video, every clip run through the app's own pose tracker and motion analysis, so it
-learns from exactly the features an upload gives (arm vs leg share, hands near the face, torso tilt,
-hip height, energy, hits, forearm spin, footwork, bounce, isolations):
+The style is decided from the moves alone, because the app may restyle the music to fit the dance.
+[style_model.py](dancetrack/style_model.py) is a classifier trained on real video. Every clip is run
+through the app's own pose tracker and motion analysis, so it learns from exactly the features an
+upload gives: arm vs leg share, hands near the face, torso tilt, hip height, energy, hits, forearm
+spin, footwork, bounce and isolations. The training data:
 
 - the [AIST Dance Video Database](https://aistdancedb.ongaaccel.jp): breaking, popping, hip-hop,
-  house, waacking and krump by 21 professional dancers, filmed by real cameras (1,123 videos: up to 3 camera angles per routine);
+  house, waacking and krump by 21 professional dancers (1,123 videos, up to 3 camera angles per
+  routine);
 - openly licensed real clips (Wikimedia Commons, Mixkit) that add vogue, a real waacking clip and
   phone-style footage. Each is checked with the tracked skeleton drawn on, and left out
   ([eval/exclude.txt](eval/exclude.txt)) when the tracker follows someone other than the dancer.
 
-The summary shows the style, how sure it is, the movement that sets it apart, and the runner-up.
-[style_detect.py](dancetrack/style_detect.py) also keeps hand-made *movement profiles* per style:
-they put a decision into words, and decide only if no trained model is installed.
-
-Retrain with `python scripts/fetch_aist_videos.py` (downloads and tracks the AIST videos, keeping
-only the pose tracks) then `python scripts/train_style_model.py`. We have used the AIST Dance Video
-Database (https://aistdancedb.ongaaccel.jp). It is free for research once you've filled in its
-application form; any product or service built on it needs a commercial licence from AIST, and
-its videos must not be redistributed.
-
-**Waacking** is told apart from vogue (both are arm-led and frame the face) by its whips: the
-forearms spin round fast, about 7 radians per second on average over a waacking clip against 4-5
-for vogue. The trained model learns waacking from 159 AIST videos and one real clip,
-[Waacking.ogv](https://commons.wikimedia.org/wiki/File:Waacking.ogv) (JA'KNOWS, CC BY 3.0), which also
-calibrates its profile; more waacking footage would make both more reliable. Its beat is 1970s disco
-and funk: four-on-the-floor, slap bass, string and brass stabs, claps.
-
-**How accurate is it?** Measured only on dances the model never trained on:
-
 | Held out | Right | Notes |
 |---|---|---|
-| 78 real clips (clips likely to show the same dancers held out together) | 61% averaged over styles | breaking 20 of 21, popping 11 of 13, hip-hop 4 of 16, **vogue 0 of 27** (taken for waacking, breaking or krump) |
-| AIST dancers it never saw | 75% | every style 71-82%; hip-hop is most often confused (with breaking and house) |
+| 78 real clips (clips likely to show the same dancers held out together) | 61% averaged over styles | breaking 20 of 21, popping 11 of 13, hip-hop 4 of 16, **vogue 0 of 27** |
+| AIST dancers it never saw | 75% | every style 71–82%; hip-hop is most often confused with breaking and house |
 
-The hand-made profiles it replaced scored 35% averaged over styles on the first 35 of these clips, and
-25% on AIST. Vogue is the weak spot: AIST has none, and every real vogue clip comes from a handful of
-battle videos, so the model hasn't seen enough different vogue dancers to recognise a new one. More
-vogue clips by different dancers (`eval/clips/vogue/`, then retrain) is what would fix it. Below 60%
-confidence the app says it's unsure and asks you to check the **Dance style** pick.
+The hand-made movement profiles it replaced scored 35% and 25% on the same tests. They're kept in
+[style_detect.py](dancetrack/style_detect.py) to put a decision into words, and decide only if no
+trained model is installed. More vogue clips by different dancers (`eval/clips/vogue/`, then retrain)
+would fix the weak spot.
 
-**Where is it danced?** Each style also has a *movement signature* in [styles.py](dancetrack/styles.py).
-The app scores 2-second windows of the dance against the detected style's signature, and the
-windows that stand out become style sections, chosen behind the scenes inside the **Parts to edit**
-(the summary lists them as *Style beats*). Each section's style is then detected on
-its own, so its beat follows what's danced there: the style's beat leads, with the song's genre and
-instruments blended in.
+**Waacking vs vogue.** Both are arm-led and frame the face. Waacking is told apart by its whips: the
+forearms spin at about 7 rad/s on average against 4–5 for vogue. The real waacking clip is
+[Waacking.ogv](https://commons.wikimedia.org/wiki/File:Waacking.ogv) (JA'KNOWS, CC BY 3.0).
 
-## Demo tips
+**Where each style is danced.** Each style has a movement signature in
+[styles.py](dancetrack/styles.py). 2-second windows are scored against it, the windows that stand out
+become style sections, and each section's style is then detected on its own.
 
-- Use a clip with one dancer, full body in frame, steady camera.
-- For the strongest demo, use a royalty-free track and turn on **inpainting**, then play the original and the edited version one after the other.
-- Pre-generate your demo once before presenting. After that it's served from the cache, so it's instant and costs nothing.
+**Retraining.** Run `python scripts/fetch_aist_videos.py` (downloads and tracks the AIST videos,
+keeping only the pose tracks), then `python scripts/train_style_model.py`. We have used the AIST
+Dance Video Database (https://aistdancedb.ongaaccel.jp). It is free for research once you've filled
+in its application form. Any product or service built on it needs a commercial licence from AIST,
+and its videos must not be redistributed.
 
-## Deploying (publicly available)
+</details>
+
+<details>
+<summary><b>Deploying (publicly available)</b></summary>
 
 It runs on a Hugging Face Space (Gradio SDK, CPU). Hosting a Gradio Space needs a Hugging Face PRO
 subscription (only static Spaces are free). One script creates or updates the Space:
@@ -461,8 +475,11 @@ python scripts/deploy_space.py <you>/dancetrack-editor   # add --set-key to copy
 It uploads only what the app needs (about 5 MB), never `.env`, `cache/`, `eval/` or the demo clips,
 and adds the Space header (Python 3.13, Gradio 6.33). It uses the Hub API, so there's no git push and
 no Git LFS to set up. `packages.txt` installs the Linux libraries OpenCV needs, and `requirements.txt`
-pulls CPU-only PyTorch. The free tier is CPU only: stem separation takes roughly the song's length, so
-short clips work best.
+pulls CPU-only PyTorch. On CPU, stem separation takes roughly the song's length, so short clips work
+best.
 
-Instead of `--set-key`, you can add `STABILITY_API_KEY` as a secret in the Space settings. Every visitor's generations spend from that key, and
-hackathon keys are limited, so keep an eye on usage. Without the secret, the Space runs in offline mode only.
+Instead of `--set-key`, you can add `STABILITY_API_KEY` as a secret in the Space settings. Every
+visitor's generations spend from that key, and hackathon keys are limited, so keep an eye on usage.
+Without the secret, the Space runs in offline mode only.
+
+</details>

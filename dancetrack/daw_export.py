@@ -45,6 +45,12 @@ NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 LANE_NAMES = {"sfx": "Sound effects", "beats": "Style beats", "fills": "Fills", "custom": "Your sounds"}
 
 
+def lane_names(s: Session) -> dict[str, str]:
+    """The lanes' names for this session: with no song (none in the video, or a new track from the
+    dance), the fill is the music bed under everything."""
+    return {**LANE_NAMES, "fills": "Music bed"} if s.seed.analysis.music.silent else LANE_NAMES
+
+
 def _note_name(n: int) -> str:
     return f"{NOTE_NAMES[n % 12]}{n // 12 - 2}"  # Ableton / FL naming: note 60 = C3
 
@@ -184,7 +190,7 @@ def session_midi(s: Session, path: Path, quantised: bool = True) -> dict:
         extra.append(("Dancer hits (on the grid)", DRUM_CHANNEL,
                       [(t, n, v, None, m) for t, (_, n, v, _, m) in zip(snapped, dancer)]))
     for i, (lane, notes) in enumerate(lanes.items(), 1):
-        extra.append((f"{LANE_NAMES[lane]} (clips)", i, notes))
+        extra.append((f"{lane_names(s)[lane]} (clips)", i, notes))
     markers = [(sec.start, f"{style.name if style else 'Style'} section") for sec in seed.settings.sections]
     write_midi(path, tempo, dancer, sfx, markers, extra)
     return {"path": path, "tempo": tempo, "dancer": dancer, "moves": moves, "sfx": sfx, "kit_note": kit_note,
@@ -206,7 +212,7 @@ def export_midi(s: Session) -> dict:
     key = getattr(a, "key", None)
     name = _safe(f"DanceTrack {Path(a.video_path).stem} {float(a.tempo):.0f}bpm{' ' + key if key else ''}")
     out = session_midi(s, s.dir / f"{name} {time.strftime('%H%M%S')}.mid")
-    lanes = ", ".join(f"{n} {LANE_NAMES[k].lower()}" for k, n in out["lanes"].items() if n)
+    lanes = ", ".join(f"{n} {lane_names(s)[k].lower()}" for k, n in out["lanes"].items() if n)
     report = (
         f"### MIDI\n- **{len(out['dancer'])} dancer hits** (as danced, and snapped to 16ths), "
         f"**{len(out['sfx'])} sound effects**{', ' + lanes + ' clips' if lanes else ''}\n"
@@ -249,7 +255,8 @@ def _render_tracks(s: Session) -> list[tuple[str, np.ndarray]]:
             parts[-1][1] = parts[-1][1] + leftover
         else:
             parts.append(["Original song", leftover])
-    out += [(n, x) for n, x in parts]
+    # A new track from the dance leaves the song out (and a video may have none): no empty song track.
+    out += [(n, x) for n, x in parts if float(np.max(np.abs(x), initial=0.0)) > 1e-6]
 
     lanes = [("sfx", events, [])]
     for lane in ("beats", "fills", "custom"):
@@ -258,7 +265,7 @@ def _render_tracks(s: Session) -> list[tuple[str, np.ndarray]]:
         if not evs and not lys:
             continue
         _, bus = render_mix(seed.base, evs, lys, SAMPLE_RATE, stems=None, cuts=cuts, cut_style=style)
-        out.append((LANE_NAMES[lane], bus))
+        out.append((lane_names(s)[lane], bus))
     return out
 
 
@@ -340,7 +347,7 @@ def export_daw(s: Session) -> dict:
         lines.append(f"  {note} {_note_name(note)}  {sid}  x{used.get(sid, 0)}  {sounds[sid].get('prompt', '')}")
     lines += ["", "BEATS, FILLS AND YOUR SOUNDS (track, start, bar.beat, prompt)"]
     for lane, start, layer in sorted(layer_rows, key=lambda r: r[1]):
-        lines.append(f"  {LANE_NAMES.get(lane, lane)}  {fmt_time(start)}  {bar_beat(a, start)}  "
+        lines.append(f"  {lane_names(s).get(lane, lane)}  {fmt_time(start)}  {bar_beat(a, start)}  "
                      f"{layer.label}: {layer.prompt}")
     (root / "README.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
 

@@ -33,6 +33,7 @@ from .pipeline import (
 from .sections import Section, fmt_time
 from .stable_audio import StableAudioError
 from .styles import SOUND_WEIGHTS
+from . import voice_sketch
 
 MAX_SESSIONS = 4  # sessions hold the whole song and its stems in memory
 MAX_UNDO = 60
@@ -46,6 +47,7 @@ ASSET_KINDS = {
     "hit": "One-shot hit",  # trimmed to a tight one-shot, lands on the sound-effects lane
     "loop": "Loop / beat",  # stretched to the song's tempo, starts on its first beat
     "sound": "Sound / texture",  # kept whole: risers, ambiences, vocal chops, swells...
+    "voice": "Voice sketch",  # a sung tune or beatboxed rhythm, turned into the prompted sound (audio-to-audio)
 }
 MAX_ASSET_SECONDS = 30.0
 
@@ -102,6 +104,8 @@ class Session:
     clipboard: list[Clip] = field(default_factory=list)  # copied clips (not part of undo)
     # Sounds made in the Create tab. Generating costs credits, so they outlive undo.
     library: list[dict] = field(default_factory=list)
+    # Add the Edit tab's music notes to what's prompted in the studio (Create, new takes).
+    use_notes: bool = True
 
     def clip(self, clip_id: str) -> Clip:
         for c in self.clips:
@@ -170,9 +174,11 @@ def create_session(seed: StudioSeed) -> Session:
     sdir.mkdir(parents=True, exist_ok=True)
     s = Session(sid, seed, sdir, [], [], dict(seed.palette), copy.deepcopy(seed.sounds))
     stem_keys = list(seed.stems) if seed.stems else ["mix"]
-    s.tracks = [Track(f"orig:{k}", STEM_NAMES.get(k, k.title())) for k in stem_keys]
-    s.tracks += [Track("sfx", "Sound effects"), Track("beats", "Style beats"), Track("fills", "Fills"),
-                 Track("custom", "Your sounds")]
+    replaced = getattr(seed.analysis, "replaced_song", False)  # a new track from the dance: the song is left out
+    s.tracks = [Track(f"orig:{k}", "Your song (not used)" if replaced else STEM_NAMES.get(k, k.title())) for k in stem_keys]
+    # With no song (none in the video, or a new track), the fill is the music bed under everything.
+    s.tracks += [Track("sfx", "Sound effects"), Track("beats", "Style beats"),
+                 Track("fills", "Music bed" if seed.analysis.music.silent else "Fills"), Track("custom", "Your sounds")]
     for ev in seed.events:
         s.clips.append(Clip(_new_id(s), "sfx", ev.time, ev.gain_db, sound_id=ev.sound_id, variant=ev.variant))
     for layer in seed.layers:
@@ -319,8 +325,13 @@ def apply_edit(sid: str, op: dict) -> dict:
                 asset = _create_asset(s, op)
                 if op.get("place_at") is None:
                     return state(s)
-                op = {"op": "place", "asset": asset["id"], "time": op["place_at"]}
+                op = {"op": "place", "asset": asset["id"], "time": op["place_at"], "made": s.message}
                 kind = "place"
+            if kind == "use_notes":  # a preference, not an edit: no undo step, no new preview
+                s.use_notes = bool(op.get("on"))
+                s.message = (f"Your music notes ('{_notes(s)}') are added to what you prompt here." if s.use_notes
+                             else "Prompts here use only what you type.")
+                return state(s)
             if kind == "drop_asset":
                 s.library = [a for a in s.library if a["id"] != op.get("asset")]
                 s.message = "Removed from your sounds (clips already placed keep playing)."
@@ -378,6 +389,9 @@ def _apply(s: Session, kind: str, op: dict) -> None:
         _paste(s, float(op["time"]))
     elif kind == "place":
         _place(s, op["asset"], float(op["time"]), op.get("track"))
+        made = (op.get("made") or "").replace(": drag it onto the timeline.", ".")
+        if made:  # generate & place: keep what the generation said (e.g. a voice take's tempo and key notes)
+            s.message = f"{made} {s.message}."
     elif kind == "delete":
         ids = set(op.get("ids") or [op["id"]])
         s.clips = [c for c in s.clips if c.id not in ids]
@@ -514,6 +528,19 @@ def _paste(s: Session, t: float) -> None:
     s.message = f"Pasted {n} clip{'s' if n != 1 else ''} at {fmt_time(max(0.0, t))}"
 
 
+def _notes(s: Session) -> str:
+    return " ".join((s.seed.settings.extra_prompt or "").split())
+
+
+def with_notes(s: Session, prompt: str) -> str:
+    """The prompt with the producer's music notes added (once), when they're switched on. The notes
+    go before the tempo and key, which tidy_free_text adds at the end."""
+    notes = _notes(s)
+    if not (s.use_notes and notes) or notes.lower() in prompt.lower():
+        return prompt
+    return f"{prompt.rstrip(' ,.')}, {notes}"
+
+
 def _label(prompt: str) -> str:
     words = prompt.split()
     return " ".join(words[:5]) + ("…" if len(words) > 5 else "")
@@ -553,12 +580,18 @@ def _create_asset(s: Session, op: dict) -> dict:
     prompt = " ".join((op.get("prompt") or "").split())
     if not prompt:
         raise StudioError("Describe the sound you want first.")
+    prompt = with_notes(s, prompt)
+    op = {**op, "prompt": prompt}  # everything below (a voice take too) uses the prompt with the notes
     kind = op.get("kind", "hit")
     if kind not in ASSET_KINDS:
         raise StudioError(f"Unknown kind of sound '{kind}'.")
     aid = f"a{len(s.library) + 1}_{uuid.uuid4().hex[:4]}"
     asset = {"id": aid, "kind": kind, "prompt": prompt}
-    if kind == "hit":
+    if kind == "voice":
+        voice, audio, notes = _voice_take(s, aid, op)
+        asset.update(seconds=len(audio) / SAMPLE_RATE, audio=audio, voice=voice)
+        s.message = " ".join(notes + [f"Made '{_label(prompt)}' from your {voice['kind']}: drag it onto the timeline."])
+    elif kind == "hit":
         weight = op.get("weight") if op.get("weight") in SOUND_WEIGHTS else "medium"
         sound_id = _sound_id(s, prompt)
         notes: list[str] = []
@@ -576,6 +609,50 @@ def _create_asset(s: Session, op: dict) -> dict:
     asset["path"] = write_wav(s.dir / f"asset_{aid}.wav", asset["audio"])
     s.library.insert(0, asset)
     return asset
+
+
+def _voice_take(s: Session, aid: str, op: dict) -> tuple[dict, np.ndarray, list[str]]:
+    """Save the recorded take, fit it to the song and turn it into the prompted sound."""
+    try:
+        path = voice_sketch.save_take(op.get("audio") or "", s.dir / f"voice_{aid}_raw.wav")
+        take = voice_sketch.load_take(path, SAMPLE_RATE)
+        kind = op.get("voice_kind") if op.get("voice_kind") in ("tune", "beat") else None
+        notes: list[str] = []
+        if kind is None:
+            kind, share = voice_sketch.classify(take, SAMPLE_RATE)
+            notes.append(f"Heard a {kind} ({share:.0%} of it has a clear pitch).")
+        bpm = float(s.seed.analysis.tempo)
+        fitted, fit_notes = voice_sketch.prepare(take, SAMPLE_RATE, bpm, kind)
+        notes += fit_notes
+    except voice_sketch.VoiceError as e:
+        raise StudioError(str(e)) from None
+    song_key = getattr(s.seed.analysis, "key", None)
+    if kind == "tune":
+        warn = voice_sketch.key_note(fitted, SAMPLE_RATE, song_key)
+        if warn:
+            notes.append(warn)
+    guide = write_wav(s.dir / f"voice_{aid}.wav", fitted)
+    voice = {"path": str(guide), "kind": kind, "strength": voice_sketch.strength_for(kind, float(op.get("follow", 0.5)))}
+    return voice, _voice_audio(s, op.get("prompt", ""), voice), notes
+
+
+def _voice_audio(s: Session, prompt: str, voice: dict) -> np.ndarray:
+    """Stable Audio audio-to-audio from a fitted voice take: its timing (and melody), the prompt's sound."""
+    a = s.seed.analysis
+    text = voice_sketch.voice_prompt(prompt, voice["kind"], float(a.tempo), getattr(a, "key", None))
+    path = Path(voice["path"])
+    seconds = sf_seconds(path)
+    raw = make_backend(s.seed.settings.backend).guided(path, text, seconds, voice["strength"], _next_seed(s))
+    audio = raw[: int(round(seconds * SAMPLE_RATE))]
+    audio = match_loudness(_highpass(audio, SAMPLE_RATE), s.seed.ref_lufs - 3.0, SAMPLE_RATE)
+    return polish_generated(audio.astype(np.float32), SAMPLE_RATE)
+
+
+def sf_seconds(path: Path) -> float:
+    import soundfile as sf
+
+    info = sf.info(str(path))
+    return info.frames / info.samplerate
 
 
 def _keep_library_sounds_one(s: Session, a: dict) -> None:
@@ -602,7 +679,8 @@ def _place(s: Session, asset_id: str, t: float, track: str | None) -> None:
     length = len(a["audio"]) / SAMPLE_RATE
     layer = Layer(start=t, audio=a["audio"], fade_in=0.0 if a["kind"] == "loop" else 0.02, fade_out=0.3, duck_db=0.0,
                   label=_label(a["prompt"]), prompt=a["prompt"], span=(t, t + length),
-                  meta={"kind": "custom", "asset_kind": a["kind"], "seconds": a["seconds"], "asset": a["id"]})
+                  meta={"kind": "custom", "asset_kind": a["kind"], "seconds": a["seconds"], "asset": a["id"],
+                        **({"voice": a["voice"]} if a.get("voice") else {})})
     s.clips.append(Clip(_new_id(s), track, t, layer=layer))
     s.message = f"Placed '{_label(a['prompt'])}' at {fmt_time(t)}"
 
@@ -617,7 +695,7 @@ def _regen_sound(s: Session, sound_id: str, prompt: str) -> None:
     if sound_id not in s.palette:
         raise StudioError("Unknown sound.")
     info = s.sounds[sound_id]
-    prompt = prompt or info["prompt"]
+    prompt = with_notes(s, prompt) if prompt else info["prompt"]
     hits = {c.id: c.start + s.lead(c) for c in s.clips if c.sound_id == sound_id}
     notes: list[str] = []
     backend = make_backend(s.seed.settings.backend)
@@ -638,7 +716,7 @@ def _regen_layer(s: Session, c: Clip, prompt: str) -> None:
     if c.layer is None:
         raise StudioError("Regenerate sound effects from the sound list instead.")
     seed, analysis, layer = s.seed, s.seed.analysis, c.layer
-    prompt = prompt or layer.prompt
+    prompt = with_notes(s, prompt) if prompt else layer.prompt
     # A remix section is the dance's full music (the song switches style there), not drums alone.
     remix = layer.meta.get("mode") in ("remix", "switch")
     if layer.meta.get("kind") in ("beat", "fill"):  # a typed prompt gets the formula's tag and tempo
@@ -654,7 +732,10 @@ def _regen_layer(s: Session, c: Clip, prompt: str) -> None:
     if kind == "custom":
         akind = layer.meta.get("asset_kind", "sound")
         seconds = float(layer.meta.get("seconds", s.src_len(c)))
-        audio = _generate_audio(s, akind, prompt, seconds)
+        if akind == "voice" and layer.meta.get("voice"):  # a new take from the same recording
+            audio = _voice_audio(s, prompt, layer.meta["voice"])
+        else:
+            audio = _generate_audio(s, akind, prompt, seconds)
         c.layer = replace(layer, audio=audio, prompt=prompt, label=_label(prompt))
         c.offset, c.dur = 0.0, None
         s.message = f"New take of '{_label(prompt)}'."
@@ -784,7 +865,8 @@ def state(s: Session, error: str = "") -> dict:
         "can_redo": bool(s.redo),
         "clipboard": len(s.clipboard),
         "library": [
-            {"id": a["id"], "kind": a["kind"], "kind_name": ASSET_KINDS[a["kind"]], "prompt": a["prompt"],
+            {"id": a["id"], "kind": a["kind"], "prompt": a["prompt"],
+             "kind_name": ASSET_KINDS[a["kind"]] + (f" ({a['voice']['kind']})" if a.get("voice") else ""),
              "label": a.get("sound_id") or _label(a["prompt"]), "weight": a.get("weight", ""),
              "seconds": round(len(a["audio"]) / SAMPLE_RATE, 3),
              "lead": round(attack_time(a["audio"]), 4) if a["kind"] == "hit" else 0.0,
@@ -792,6 +874,8 @@ def state(s: Session, error: str = "") -> dict:
             for a in s.library
         ],
         "backend": s.seed.settings.backend,
+        "notes": _notes(s),
+        "use_notes": s.use_notes,
         "message": s.message,
         "error": error,
     }

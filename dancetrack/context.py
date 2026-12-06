@@ -234,7 +234,12 @@ def drum_groove(drums: np.ndarray | None, sr: int, beats: np.ndarray, bar_start:
 def song_context(
     base: np.ndarray, sr: int, tempo: float, tags: SongTags | None, stems: dict[str, np.ndarray] | None,
     silent: bool, key: str | None = None, beats: np.ndarray | None = None, bar_start: int = 0,
+    replaced: bool = False,
 ) -> dict:
+    if silent and replaced:
+        return {"silent": True, "replaced": True, "tempo_bpm": round(tempo),
+                "note": "the dancer's song isn't royalty-free, so it's replaced by a new original track: the generated "
+                        "parts are the whole soundtrack, on the song's tempo and bar lines (nothing else of the song)"}
     if silent:
         return {"silent": True, "note": "the video has no music; the generated parts are the whole soundtrack",
                 "tempo_bpm": round(tempo)}
@@ -398,7 +403,8 @@ def build_context(analysis, plan, style, extra: str, base: np.ndarray, sr: int,
     """Everything the prompt writer needs, as JSON-able data."""
     m = analysis.motion
     song = song_context(base, sr, analysis.tempo, tags, stems, analysis.music.silent, key,
-                        beats=getattr(analysis, "grid", None), bar_start=getattr(analysis, "bar_phase", None) or 0)
+                        beats=getattr(analysis, "grid", None), bar_start=getattr(analysis, "bar_phase", None) or 0,
+                        replaced=getattr(analysis, "replaced_song", False))
     song_lufs = song.get("loudness_lufs")
     accents: list[Accent] = plan.accents
     ctx = {

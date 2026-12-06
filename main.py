@@ -20,7 +20,7 @@ from dancetrack.pipeline import (
 from dancetrack.rhythm_guide import GuideError
 from dancetrack.plotting import timeline_figure
 from dancetrack.sections import intersect_sections, parse_sections
-from dancetrack.stable_audio import StableAudioError
+from dancetrack.stable_audio import StableAudioError, refused_before
 from dancetrack.styles import PRESETS
 from dancetrack import studio
 from dancetrack.daw_export import export_daw, export_midi
@@ -48,11 +48,13 @@ def build_settings(analysis, extra, edit_text, sfx_mode, sfx_level, section_beat
                    fill_quiet, inpaint, backend, seed, separate_stems=True, stem_mode="auto",
                    vocals_db=0, drums_db=-12, bass_db=-6, other_db=-4, master_target="stage",
                    sfx_amount="balanced", freeze_cuts="off", rhythm_guide="off", guide_rec=None,
-                   guide_follow=0.5) -> GenerateSettings:
+                   guide_follow=0.5, soundtrack="edit") -> GenerateSettings:
     try:
         edit_regions = parse_sections(edit_text, analysis.duration)
     except ValueError as e:
         raise gr.Error(f"Parts to edit: {e}") from None
+    if soundtrack == "new":  # a new track is the whole soundtrack: there are no parts to keep
+        edit_regions = []
     return GenerateSettings(
         extra_prompt=extra or "",
         # Style sections are chosen behind the scenes: where the detected style is danced most
@@ -76,7 +78,16 @@ def build_settings(analysis, extra, edit_text, sfx_mode, sfx_level, section_beat
         rhythm_guide=rhythm_guide or "off",
         guide_recording=guide_rec or "",
         guide_follow=float(guide_follow if guide_follow is not None else 0.5),
+        soundtrack=soundtrack if soundtrack in ("edit", "new") else "edit",
     )
+
+
+def soundtrack_default(analysis):
+    """For a newly uploaded video: edit its song, unless Stability has refused this song as copyrighted
+    before, in which case it gets a new track from the dance."""
+    if analysis is None or analysis.music.silent:
+        return "edit"
+    return "new" if refused_before(analysis.audio_path) else "edit"
 
 
 def figure(analysis, settings, events=None):
@@ -171,7 +182,9 @@ def on_generate(analysis, video, sensitivity, style_pick, extra, *gen_args, prog
             str(result.audio_path), generated, fig, report, studio_value, session.id,
             gr.update(value=midi, visible=midi is not None),
             gr.update(value=guide) if (guide := next((l.meta["guide"] for l in result.layers if l.meta.get("guide")), None))
-            else gr.skip())
+            else gr.skip(),
+            # Stability refused the song part-way through an edit, so it became a new track: show that choice.
+            "new" if result.studio is not None and result.studio.settings.soundtrack != settings.soundtrack else gr.skip())
 
 
 def on_guide_preview(analysis, extra, *gen_args):
@@ -248,6 +261,14 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                     style_pick = gr.Dropdown(
                         style_choices(), value="auto", label="Dance style",
                         info="Detected by AI from the movement. Wrong style? Change it here: the music follows your choice.",
+                    )
+                    soundtrack = gr.Radio(
+                        [("Edit my song", "edit"), ("New track from the dance", "new")],
+                        value="edit", label="Soundtrack", elem_id="dt-soundtrack",
+                        info="Edit my song: your song, restyled and accented. New track from the dance: Stable Audio 3 "
+                             "writes an original track on your song's tempo and beats, so every hit still lands; the "
+                             "song itself isn't used (for songs that aren't royalty-free; chosen for you when Stability "
+                             "has flagged one). It covers the whole video.",
                     )
                     sensitivity = gr.Slider(0, 1, value=0.5, step=0.05, label="Hit sensitivity",
                                             info="Higher finds more, softer hits.")
@@ -410,14 +431,16 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
 
     gen_args = [edit_box, sfx_mode, sfx_level, section_beat, base_level, fill_quiet, inpaint, backend, seed,
                 separate_stems, stem_mode, vocals_db, drums_db, bass_db, other_db, master_target, sfx_amount,
-                freeze_cuts, rhythm_guide, guide_rec, guide_follow]
+                freeze_cuts, rhythm_guide, guide_rec, guide_follow, soundtrack]
     rhythm_guide.change(lambda k: gr.update(visible=k == "recording"), inputs=rhythm_guide, outputs=guide_rec)
     guide_btn.click(on_guide_preview, inputs=[analysis_state, extra, *gen_args], outputs=guide_audio)
 
     # The dance is analysed as soon as it's uploaded; there's no separate button for it.
     analyze_io = dict(inputs=[video_in, extra, sensitivity, style_pick, *gen_args],
                       outputs=[analysis_state, timeline, summary, hits_df, style_pick])
-    video_in.upload(lambda: "auto", outputs=style_pick).then(on_analyze, **analyze_io)  # a new dance: detect again
+    # A new dance: detect again, and pick the soundtrack (a new track if the song was flagged as copyrighted).
+    video_in.upload(lambda: "auto", outputs=style_pick).then(on_analyze, **analyze_io).then(
+        soundtrack_default, inputs=analysis_state, outputs=soundtrack)
     sensitivity.release(on_analyze, **analyze_io)  # same dance: keep the style the user picked
     video_in.clear(lambda: (None, None, "", None, gr.update(choices=style_choices(), value="auto")),
                    outputs=[analysis_state, timeline, summary, hits_df, style_pick])
@@ -428,7 +451,7 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
     )
     gr.on(
         [edit_box.submit, edit_box.blur, sfx_mode.change, sfx_amount.change, section_beat.change, fill_quiet.change, inpaint.change,
-         freeze_cuts.change],
+         freeze_cuts.change, soundtrack.change],
         on_settings_change,
         inputs=[analysis_state, extra, *gen_args],
         outputs=[timeline, summary],
@@ -442,7 +465,7 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
         on_generate,
         inputs=[analysis_state, video_in, sensitivity, style_pick, extra, *gen_args],
         outputs=[analysis_state, summary, hits_df, video_out, audio_out, generated_out, timeline, report, studio_view,
-                 studio_sid, midi_out, guide_audio],
+                 studio_sid, midi_out, guide_audio, soundtrack],
     )
     midi_btn.click(on_midi_export, inputs=[studio_sid], outputs=[midi_file, studio_report])
     daw_btn.click(on_daw_export, inputs=[studio_sid], outputs=[daw_file, studio_report])
