@@ -133,8 +133,10 @@ class OfflineBackend(Backend):
         return _stereo(out / (np.abs(out).max() + 1e-9) * 0.8, rng)
 
     def guided(self, guide_path, prompt, duration, strength, seed):
-        """Re-voices the guide's hits with the offline kit (kick under low hits, clap over the rest)
-        and adds a hat on every onset, so the timing comes through as it would from Stable Audio."""
+        """Re-voices the guide's hits with the offline kit (kick under low hits, clap over the rest),
+        as Stable Audio would keep its timing. `strength` acts as it does there: tight (low) keeps
+        nearly every hit of the guide; loose (high) keeps fewer, and a steady groove of its own at
+        the guide's tempo (the prompt's part) takes over."""
         import librosa
 
         rng = self._rng(seed, "guided")
@@ -144,11 +146,22 @@ class OfflineBackend(Backend):
         onsets = librosa.onset.onset_detect(y=guide, sr=self.sr, units="samples", backtrack=False)
         kick, clap, hat = self._kick(rng), self._clap(rng) * 0.6, self._hat(rng) * 0.3
         lows = sosfilt(butter(2, 150, "lowpass", fs=self.sr, output="sos"), guide)
+        s = float(np.clip(strength, 0.0, 1.0))
+        keep = float(np.clip((1.0 - s) / 0.45, 0.0, 1.0))  # 0.55 (tight) keeps all, 0.9 (loose) ~1 in 5
         for i in onsets:
+            if rng.random() > keep:
+                continue
             w = slice(i, min(len(guide), i + int(0.03 * self.sr)))
             low = np.abs(lows[w]).max() > 0.5 * np.abs(guide[w]).max()
             _add(out, kick if low else clap, int(i))
             _add(out, hat, int(i))
+        own = float(np.clip((s - 0.5) / 0.5, 0.0, 1.0))  # the model's own groove, louder when loose
+        if own > 0:
+            _, beats = librosa.beat.beat_track(y=guide, sr=self.sr, units="samples")
+            for k, b in enumerate(beats):
+                _add(out, kick * own, int(b))
+                if k % 2:
+                    _add(out, clap * own, int(b))
         self.ledger.append(LedgerEntry("beat (audio-to-audio, rhythm guide)", prompt, duration, False, 0))
         return _stereo(out / (np.abs(out).max() + 1e-9) * 0.8, rng)
 

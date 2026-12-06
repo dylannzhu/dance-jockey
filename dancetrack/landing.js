@@ -44,7 +44,7 @@ if (!window.__dtLanding) {
         "</button>" +
         '<div class="dt-card-foot">' +
           '<h1 class="dt-title">DanceTrack<br>Editor</h1>' +
-          '<p class="dt-desc">Show mixes for dance, in minutes • Every hit scored in the song's key and tempo • Stems, kit and MIDI straight into your DAW</p>' +
+          '<p class="dt-desc">Show mixes for dance, in minutes • Every hit scored in the song’s key and tempo • Stems, kit and MIDI straight into your DAW</p>' +
         "</div>" +
       "</div>" +
     "</section>"

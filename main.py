@@ -17,7 +17,7 @@ from dancetrack.pipeline import (
     GenerateSettings, analyze, edit_regions, freeze_spans, generate, guide_preview, hits_table, set_style,
     summary_markdown,
 )
-from dancetrack.rhythm_guide import GuideError
+from dancetrack.rhythm_guide import GuideError, strength_for
 from dancetrack.plotting import timeline_figure
 from dancetrack.sections import intersect_sections, parse_sections
 from dancetrack.stable_audio import StableAudioError, refused_before
@@ -187,6 +187,13 @@ def on_generate(analysis, video, sensitivity, style_pick, extra, *gen_args, prog
             "new" if result.studio is not None and result.studio.settings.soundtrack != settings.soundtrack else gr.skip())
 
 
+def follow_info(follow) -> str:
+    """The 'How tightly' slider's note: what it does, and the Stable Audio strength it sends."""
+    return ("Tight keeps more of the guide's rhythm (and a little of its sound); loose gives Stable Audio more "
+            f"freedom. Sends strength {strength_for(float(follow)):.2f} (0 = the guide back, 1 = ignore it). "
+            "It changes the generated beat, not the guide you hear below.")
+
+
 def on_guide_preview(analysis, extra, *gen_args):
     """Build the rhythm guide for the first section and play it: no Stable Audio call, no credits."""
     if analysis is None:
@@ -299,9 +306,8 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                         value="off", label="Beats follow", scale=2,
                     )
                     guide_follow = gr.Slider(
-                        0, 1, value=0.5, step=0.05, label="How tightly", scale=2,
-                        info="Tight keeps more of the guide's rhythm (and a little of its sound); loose gives "
-                             "Stable Audio more freedom.",
+                        0, 1, value=0.5, step=0.05, label="How tightly", scale=2, interactive=False,
+                        info=follow_info(0.5),
                     )
                 guide_rec = gr.Audio(
                     sources=["microphone", "upload"], type="filepath", visible=False,
@@ -432,7 +438,10 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
     gen_args = [edit_box, sfx_mode, sfx_level, section_beat, base_level, fill_quiet, inpaint, backend, seed,
                 separate_stems, stem_mode, vocals_db, drums_db, bass_db, other_db, master_target, sfx_amount,
                 freeze_cuts, rhythm_guide, guide_rec, guide_follow, soundtrack]
-    rhythm_guide.change(lambda k: gr.update(visible=k == "recording"), inputs=rhythm_guide, outputs=guide_rec)
+    # The slider only means something with a guide: it's greyed out while the beats come from the prompt alone.
+    rhythm_guide.change(lambda k: (gr.update(visible=k == "recording"), gr.update(interactive=k != "off")),
+                        inputs=rhythm_guide, outputs=[guide_rec, guide_follow])
+    guide_follow.release(lambda f: gr.update(info=follow_info(f)), inputs=guide_follow, outputs=guide_follow)
     guide_btn.click(on_guide_preview, inputs=[analysis_state, extra, *gen_args], outputs=guide_audio)
 
     # The dance is analysed as soon as it's uploaded; there's no separate button for it.
