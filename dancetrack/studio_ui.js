@@ -7,9 +7,9 @@ const S = {
   drag: null, raf: 0, root: null, follow: true, lastPreview: "", fitted: false,
   sideTab: "create", draft: { prompt: "", kind: "hit", weight: "medium", seconds: 8 }, dragItem: null,
 };
-// Muted hues that sit with the palette (#222831 / #393E46 / #948979 / #DFD0B8) but stay easy to tell apart.
-const COLORS = ["#C98B8B", "#D2A065", "#8FB39A", "#B8AD9C", "#8AA6C1", "#A895C2", "#7FB3AE", "#C77F62"];
-const LAYER_COLOR = { beats: "#A895C2", fills: "#8AA6C1", custom: "#7FB3AE" };
+// Bright hues that glow on the near-black studio but stay easy to tell apart.
+const COLORS = ["#F0479A", "#4D9FFF", "#9B6BFF", "#3EC6E0", "#F5A524", "#34D399", "#FF7A59", "#C084FC"];
+const LAYER_COLOR = { beats: "#9B6BFF", fills: "#4D9FFF", custom: "#3EC6E0" };
 const LANE_H = { sfx: 72, beats: 64, fills: 52, custom: 60 };
 const KINDS = [
   ["hit", "One-shot hit", "A single hit for a move: boom, clap, whoosh-hit, glass smash… Lands on the sound-effects lane."],
@@ -267,7 +267,7 @@ function renderLanes() {
     lane.innerHTML = grid;
     if (isOrig(t.id)) {
       const peaks = st.orig_peaks[t.id] || [];
-      const w = el('<div class="st-orig" style="width:' + st.duration * pps + 'px">' + waveSvg(peaks, "#6E675B", t.mute ? 0.3 : 0.9) + "</div>");
+      const w = el('<div class="st-orig" style="width:' + st.duration * pps + 'px">' + waveSvg(peaks, "#5E5480", t.mute ? 0.3 : 0.9) + "</div>");
       lane.appendChild(w);
     }
     lane.insertAdjacentHTML("beforeend", locked);
@@ -317,7 +317,7 @@ function placeClip(c) {
   const lane = q('.st-lane[data-track="' + c.track + '"]');
   if (!lane) return;
   const pps = S.pps;
-  const color = c.track === "sfx" ? soundColor(c.sound) : LAYER_COLOR[c.track] || "#A895C2";
+  const color = c.track === "sfx" ? soundColor(c.sound) : LAYER_COLOR[c.track] || "#9B6BFF";
   const w = Math.max(6, c.length * pps);
   const node = el(
     '<div class="st-clip' + (c.mute ? " muted" : "") + (isTrimmed(c) ? " trimmed" : "") + '" data-id="' + c.id + '" style="left:' + c.start * pps + "px;width:" + w +

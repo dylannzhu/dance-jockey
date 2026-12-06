@@ -11,11 +11,11 @@ from .mixer import SfxEvent
 from .sections import Section, intersect_sections
 from .theme import INK, SAND, SLATE, TAUPE
 
-C_GAP = "#D2A065"  # hit with no sound on it yet
-C_COVERED = "#8FB39A"  # hit the music already accents
-C_SECTION = "#A895C2"
-C_QUIET = "#8AA6C1"
-C_SFX = "#C98B8B"
+C_GAP = "#F5A524"  # hit with no sound on it yet
+C_COVERED = "#34D399"  # hit the music already accents
+C_SECTION = "#9B6BFF"
+C_QUIET = "#4D9FFF"
+C_SFX = "#F0479A"
 C_LINE = SAND
 
 
@@ -35,7 +35,7 @@ def timeline_figure(
     if a.music.silent:
         ax_music.text(0.5, 0.5, "No music in this video", transform=ax_music.transAxes, ha="center", va="center", color=C_LINE)
     else:
-        ax_music.fill_between(a.music.env_times, a.music.env, color=TAUPE, linewidth=0)
+        ax_music.fill_between(a.music.env_times, a.music.env, color="#5E5480", linewidth=0)
         ax_music.vlines(a.music.beats, 0, 1, color=C_LINE, linewidth=0.5, alpha=0.35)
     ax_music.set_ylim(0, 1.05)
     ax_music.set_yticks([])

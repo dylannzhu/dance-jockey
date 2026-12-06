@@ -25,6 +25,18 @@ HAS_KEY = stability_api_key() is not None
 _UI = Path(__file__).parent / "dancetrack"
 STUDIO_JS = (_UI / "studio_ui.js").read_text(encoding="utf-8")
 STUDIO_CSS = (_UI / "studio_ui.css").read_text(encoding="utf-8")
+LANDING_JS = (_UI / "landing.js").read_text(encoding="utf-8")
+LANDING_CSS = (_UI / "landing.css").read_text(encoding="utf-8")
+# The landing page plays the Toxic Brotherhood clips behind the welcome card, one after another.
+REEL_DIR = Path(__file__).parent / "presentation"
+REEL = [f"/gradio_api/file={p.resolve().as_posix()}" for p in sorted(REEL_DIR.glob("brhd*.mp4"))]
+LANDING_HTML = f"<div data-videos='{json.dumps(REEL)}' hidden></div>"
+FONTS_HEAD = (
+    '<link rel="preconnect" href="https://fonts.googleapis.com">'
+    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>'
+    '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1'
+    '&family=Space+Grotesk:wght@400;500;600&display=swap">'
+)
 
 
 def build_settings(analysis, extra, edit_text, sfx_mode, sfx_level, section_beat, base_level,
@@ -152,6 +164,7 @@ def on_studio_export(sid, progress=gr.Progress()):
 
 
 with gr.Blocks(title="DanceTrack Editor") as demo:
+    gr.HTML(LANDING_HTML, js_on_load=LANDING_JS, elem_id="dt-landing-host", padding=False, container=False)
     gr.HTML(HEADER_HTML, elem_id="header", padding=False, container=False)
     studio_sid = gr.State(None)
     with gr.Tabs():
@@ -160,7 +173,7 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
 
             with gr.Row():
                 with gr.Column(scale=2):
-                    video_in = gr.Video(label="1 · Dance video", sources=["upload"])
+                    video_in = gr.Video(label="1 · Dance video", sources=["upload"], elem_id="dt-video-in")
                     extra = gr.Textbox(
                         label="Music notes (optional)",
                         placeholder="e.g. dark and cinematic, heavy 808s",
@@ -325,4 +338,4 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
 
 
 if __name__ == "__main__":
-    demo.launch(theme=theme, css=css, allowed_paths=[str(OUTPUT_DIR)])
+    demo.launch(theme=theme, css=css + LANDING_CSS, head=FONTS_HEAD, allowed_paths=[str(OUTPUT_DIR), str(REEL_DIR)])

@@ -1,0 +1,155 @@
+/* ---------- DanceTrack landing: sidebar, dance reel, welcome card, music-note cursor ---------- */
+:root {
+  --dt-side: 56px;
+  --dt-card: #d15aa7;
+  --dt-card-alt: #5ad184; /* the complement of #d15aa7 */
+  --dt-ink: #141014;
+  --dt-cream: #f2ebdf;
+  --dt-serif: "Instrument Serif", "Iowan Old Style", Georgia, serif;
+  --dt-grotesk: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
+}
+
+/* ---------- cursor: a music note, a beamed pair over anything clickable ---------- */
+html, body, body * {
+  cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'><path d='M12 4v16.2A5 5 0 1 0 15 25V10.5c3 .8 6 2.6 7 6 1.8-5.2-2.3-9.4-7-12.5z' fill='%23F2EBDF' stroke='%23141014' stroke-width='1.6' stroke-linejoin='round'/></svg>") 13 4, auto;
+}
+a, button, summary, select, label, [role="button"], [role="tab"], [role="option"], input[type="checkbox"], input[type="radio"],
+input[type="range"], input[type="file"], .st-btn, .st-tab, .st-kind, .st-idea, .st-menu-item, .st-ms, .st-follow, .st-video, .dt-player {
+  cursor: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'><path d='M10 9L25 5V21A4 4 0 1 1 22 17.2V11L13 13.4V24A4 4 0 1 1 10 20.2Z' fill='%23F0479A' stroke='%23141014' stroke-width='1.6' stroke-linejoin='round'/></svg>") 10 9, pointer !important;
+}
+input[type="text"], input[type="number"], input:not([type]), textarea, [contenteditable="true"] {
+  cursor: text;
+}
+
+/* ---------- sidebar ---------- */
+body.dt-ready { padding-left: var(--dt-side); }
+.dt-side {
+  position: fixed; inset: 0 auto 0 0; z-index: 1000; width: var(--dt-side);
+  display: flex; flex-direction: column; align-items: center;
+  padding: 18px 0 22px; box-sizing: border-box;
+  background: #0b0b0b; border-right: 1px solid #1f1f1f;
+}
+.dt-logo {
+  display: flex; align-items: baseline; justify-content: center; width: 40px; height: 40px;
+  color: var(--dt-cream); text-decoration: none; font-family: var(--dt-serif); font-size: 30px; line-height: 40px;
+  letter-spacing: -0.06em; transition: color 0.3s ease, transform 0.3s ease;
+}
+.dt-logo span { font-style: normal; }
+.dt-logo em { font-style: italic; color: var(--dt-card); transition: color 0.3s ease; }
+.dt-logo:hover { transform: rotate(-6deg); }
+.dt-logo:hover em { color: var(--dt-card-alt); }
+.dt-nav { margin: auto 0; display: flex; flex-direction: column; align-items: center; gap: 18px; }
+.dt-nav-btn {
+  display: grid; place-items: center; width: 38px; height: 38px; border-radius: 50%;
+  color: var(--dt-cream); text-decoration: none; transition: background 0.25s ease, color 0.25s ease, transform 0.25s ease;
+}
+.dt-nav-btn:hover { color: var(--dt-card); transform: translateY(-1px); }
+.dt-nav-studio { background: var(--dt-cream); color: var(--dt-ink); }
+.dt-nav-studio:hover { background: var(--dt-card); color: var(--dt-ink); }
+.dt-nav-btn:focus-visible, .dt-logo:focus-visible, .dt-player:focus-visible { outline: 2px solid var(--dt-card-alt); outline-offset: 3px; }
+.dt-side-rule { width: 18px; height: 2px; border-radius: 2px; background: #2a2a2a; }
+
+/* ---------- background reel ---------- */
+.dt-bg { position: fixed; inset: 0 0 0 var(--dt-side); z-index: 900; overflow: hidden; background: #000;
+  transition: opacity 0.8s ease, visibility 0.8s; }
+.dt-bg-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: saturate(1.05) contrast(1.05); }
+.dt-bg-shade { position: absolute; inset: 0;
+  background: radial-gradient(70% 70% at 50% 50%, rgba(0, 0, 0, 0.15), rgba(0, 0, 0, 0.6)), rgba(10, 6, 12, 0.25); }
+
+/* ---------- landing ---------- */
+.dt-landing {
+  position: fixed; inset: 0 0 0 var(--dt-side); z-index: 950;
+  display: grid; place-items: center; padding: 32px; box-sizing: border-box; overflow-y: auto;
+  transition: opacity 0.7s ease, transform 0.9s cubic-bezier(0.7, 0, 0.2, 1), visibility 0.9s;
+}
+.dt-card {
+  width: min(620px, 100%); padding: 22px 22px 26px; box-sizing: border-box;
+  background: var(--dt-card); color: var(--dt-ink);
+  box-shadow: 0 40px 120px rgba(0, 0, 0, 0.55);
+  transition: background-color 0.6s cubic-bezier(0.3, 0, 0.2, 1), transform 0.6s cubic-bezier(0.3, 0, 0.2, 1), box-shadow 0.6s ease;
+}
+.dt-card:hover, .dt-card.dt-drag { background: var(--dt-card-alt); transform: translateY(-4px) rotate(-0.4deg);
+  box-shadow: 0 50px 140px rgba(0, 0, 0, 0.6); }
+.dt-card.dt-drag { outline: 2px dashed var(--dt-ink); outline-offset: -10px; }
+
+/* the CD player: a deck with a spinning disc, a tone arm and a pill */
+.dt-player {
+  position: relative; display: block; width: 100%; aspect-ratio: 16 / 10; padding: 0; border: none; overflow: hidden;
+  background:
+    radial-gradient(120% 90% at 30% 20%, #2a2530, transparent 60%),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 3px),
+    #121014;
+  font: inherit; color: var(--dt-cream);
+}
+.dt-pill {
+  position: absolute; top: 18px; right: 18px; z-index: 2; padding: 10px 20px; border-radius: 999px;
+  background: var(--dt-card); color: var(--dt-ink);
+  font-family: var(--dt-grotesk); font-size: 13px; font-weight: 500; letter-spacing: 0.14em; text-transform: uppercase;
+  transition: background-color 0.6s cubic-bezier(0.3, 0, 0.2, 1);
+}
+.dt-card:hover .dt-pill, .dt-card.dt-drag .dt-pill { background: var(--dt-card-alt); }
+.dt-deck { position: absolute; inset: 0; }
+.dt-disc {
+  position: absolute; left: 12%; top: 50%; width: 62%; aspect-ratio: 1; transform: translateY(-50%); border-radius: 50%;
+  background:
+    repeating-radial-gradient(circle, rgba(0, 0, 0, 0.0) 0 2px, rgba(0, 0, 0, 0.07) 2px 3px),
+    conic-gradient(from 30deg, #f6c1e0, #c7d7ff, #b8f5d4, #fff3b8, #f6c1e0, #c9b8ff, #b8f5d4, #f6c1e0);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25) inset, 0 20px 50px rgba(0, 0, 0, 0.6);
+  animation: dt-spin 6s linear infinite;
+}
+.dt-disc::after { /* a light sheen that stays put while the disc turns */
+  content: ""; position: absolute; inset: 0; border-radius: 50%;
+  background: conic-gradient(from 200deg, transparent 0 20%, rgba(255, 255, 255, 0.55) 25%, transparent 32% 70%, rgba(255, 255, 255, 0.35) 75%, transparent 80%);
+  mix-blend-mode: soft-light;
+}
+.dt-disc-label { position: absolute; inset: 33%; border-radius: 50%; background: var(--dt-card);
+  box-shadow: 0 0 0 6px rgba(255, 255, 255, 0.35); transition: background-color 0.6s ease; }
+.dt-card:hover .dt-disc-label { background: var(--dt-card-alt); }
+.dt-disc-hole { position: absolute; inset: 46%; border-radius: 50%; background: #121014; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.3); }
+.dt-arm {
+  position: absolute; right: 13%; top: 16%; width: 6px; height: 52%; border-radius: 3px; transform-origin: 50% 8px;
+  background: linear-gradient(#d9d2c6, #8f897f); transform: rotate(18deg);
+  transition: transform 0.8s cubic-bezier(0.3, 0, 0.2, 1);
+}
+.dt-arm::before { content: ""; position: absolute; left: 50%; top: -8px; width: 26px; height: 26px; margin-left: -13px; border-radius: 50%;
+  background: radial-gradient(circle, #2b272e 0 35%, #bdb6aa 36% 100%); }
+.dt-arm-head { position: absolute; left: -5px; bottom: -6px; width: 16px; height: 22px; border-radius: 3px; background: #d9d2c6; transform: rotate(-18deg); }
+.dt-card:hover .dt-arm { transform: rotate(28deg); }
+.dt-player-hint {
+  position: absolute; right: 18px; bottom: 16px; z-index: 2; text-align: right; line-height: 1.6;
+  font-family: var(--dt-grotesk); font-size: 11px; letter-spacing: 0.14em; text-transform: uppercase; color: rgba(242, 235, 223, 0.7);
+}
+.dt-card:hover .dt-disc { animation-duration: 2.4s; }
+
+.dt-card-foot { display: grid; grid-template-columns: auto 1fr; gap: 28px; align-items: start; margin-top: 22px; }
+.dt-title {
+  margin: 0; font-family: var(--dt-serif); font-style: italic; font-weight: 400;
+  font-size: 54px; line-height: 0.92; letter-spacing: -0.02em; color: var(--dt-ink);
+}
+.dt-desc {
+  margin: 4px 0 0; font-family: var(--dt-grotesk); font-weight: 500; font-size: 13.5px; line-height: 1.55;
+  letter-spacing: 0.13em; text-transform: uppercase; color: var(--dt-ink);
+}
+
+/* while the chosen video goes up: the disc races, the arm drops on */
+body.dt-loading .dt-disc { animation-duration: 0.7s; }
+body.dt-loading .dt-arm { transform: rotate(34deg); }
+
+/* ---------- in and out ---------- */
+body.dt-ready:not(.dt-entered) { overflow: hidden; }
+body.dt-ready .gradio-container { transition: opacity 0.8s ease 0.2s; }
+body.dt-ready:not(.dt-entered) .gradio-container { opacity: 0; }
+body.dt-entered .dt-landing { opacity: 0; visibility: hidden; transform: translateY(-40px) scale(0.97); pointer-events: none; }
+body.dt-entered .dt-bg { opacity: 0; visibility: hidden; }
+
+@keyframes dt-spin { to { transform: translateY(-50%) rotate(360deg); } }
+
+@media (max-width: 720px) {
+  .dt-card-foot { grid-template-columns: 1fr; gap: 14px; }
+  .dt-title { font-size: 44px; }
+  .dt-landing { padding: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dt-disc { animation: none; }
+  .dt-card, .dt-landing, .dt-bg { transition: none; }
+}
