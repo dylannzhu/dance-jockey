@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import re
 import time
 from dataclasses import dataclass, field
@@ -44,6 +45,7 @@ from .sections import (
     Section, fmt_time, format_sections, intersect_sections, snap_to_bars, subtract_sections, suggest_sections,
 )
 from .prompt_writer import MAX_SOUNDS, PromptPlan, write_prompts
+from .prompt_formula import tidy_free_text
 from .stems import STEMS, separate
 from .stable_audio import MAX_SECONDS, MIN_INPUT_SECONDS, StableAudioError
 from .style_detect import StyleGuess, detect_section_styles, detect_style
@@ -201,6 +203,12 @@ class GenerateSettings:
     sfx_amount: str = "balanced"  # minimal | balanced | busy: how many of the moves get a sound
     sfx_level_db: float = -4.0  # relative to the song's loudness (0 = as loud as the music)
     section_beat: bool = True
+    # What a style section does to the song (over a song; a video with no music is scored instead):
+    # remix  - the song switches to the dance's style there, like a crew's show edit: its vocal
+    #          carries on over a full instrumental in the style, its drums, bass and chords give way;
+    # switch - the same, and the vocal gives way too;
+    # drums  - the song plays on and only its drums are swapped for drums that follow its groove.
+    section_mode: str = "remix"
     base_level_in_section_db: float = -9.0
     fill_quiet: bool = True
     inpaint: bool = False
@@ -248,8 +256,10 @@ def plan_generation(analysis: Analysis, settings: GenerateSettings) -> Plan:
     sound_estimate = min(MAX_SOUNDS, len(kinds))
     fills: list[Section] = []
     if settings.fill_quiet:
-        fills = intersect_sections(analysis.quiet, regions, min_len=1.5)
-        fills = subtract_sections(snap_to_bars(fills, analysis.bars, regions), sections, min_len=1.5)
+        fills = snap_to_bars(intersect_sections(analysis.quiet, regions, min_len=1.5), analysis.bars, regions)
+        if not analysis.music.silent:  # over a song, a fill only plays where no style beat does
+            fills = subtract_sections(fills, sections, min_len=1.5)
+        # With no song, the fill is the music bed for the whole video, and the style beats drop in on it.
         fills = sorted(sorted(fills, key=lambda q: q.length, reverse=True)[:MAX_FILLS], key=lambda q: q.start)
     section_calls = len(sections) if (settings.section_beat or settings.inpaint) else 0
     return Plan(accents, len(hits), sound_estimate, sections, fills, regions, sound_estimate + section_calls + len(fills))
@@ -308,6 +318,7 @@ def make_sound(
     has a clear pitch, set to its loudness relative to the song, in three slight variants."""
     cfg = SOUND_WEIGHTS[weight]
     role = cfg["role"]
+    prompt = tidy_free_text(prompt, "SFX")  # a typed prompt gets the formula's tag; written ones are unchanged
     raw = backend.sfx(prompt, cfg["duration"], seed, role)
     problem = one_shot_problem(raw, role, sr) if backend.reroll_failed_sounds else None
     if problem:
@@ -415,6 +426,9 @@ def generate(
     progress(gen_start, "Writing prompts for this video")
     context = build_context(analysis, plan, style, settings.extra_prompt, base, sr, stems,
                             getattr(analysis, "tags", None), getattr(analysis, "key", None), section_styles)
+    mode = settings.section_mode if settings.section_mode in ("remix", "switch", "drums") else "remix"
+    remix = mode != "drums" and not analysis.music.silent
+    context["section_mode"] = mode if remix else "drums"
     prompts = write_prompts(context, style, analysis.tempo, settings.seed,
                             prefer_claude=settings.prompt_writer != "builtin", log=log)
     used_ids = {prompts.accent_sound.get(i) for i in range(len(plan.accents))}
@@ -456,6 +470,13 @@ def generate(
     mixes: list[SectionMix] = []
     manual = settings.stem_levels_db if settings.stem_mode == "manual" else None
     inpaint_ok = settings.inpaint
+    # Sections danced in the same style play one generation (one prompt, long enough for the longest
+    # of them), so they share one kit and a style that comes back costs nothing more.
+    style_of = [section_styles[i].name if i < len(section_styles) else style.name for i in range(len(plan.sections))]
+    shared: dict[str, tuple[str, float]] = {}
+    for i, sec in enumerate(plan.sections):
+        first, longest = shared.get(style_of[i], (prompts.section_beats[i][0], 0.0))
+        shared[style_of[i]] = (first, max(longest, sec.length))
     for idx, sec in enumerate(plan.sections):
         span = f"{fmt_time(sec.start)}-{fmt_time(sec.end)}"
         beat_prompt = prompts.section_beats[idx][0]
@@ -486,44 +507,57 @@ def generate(
                 inpaint_ok = False
                 say(f"Inpainting skipped ({e}). Layering generated beats instead.")
         if settings.section_beat or settings.inpaint:
-            sec_style = section_styles[idx].name if idx < len(section_styles) else style.name
-            step(f"Generating {sec_style} beat for {span}")
+            sec_style = style_of[idx]
+            beat_prompt, longest = shared[sec_style]
+            what = "remix" if remix else "beat"
+            step(f"Generating {sec_style} {what} for {span}")
             section_lufs = loudness_lufs(base[int(sec.start * sr) : int(sec.end * sr)], sr)
             if section_lufs is None or section_lufs < -45 or analysis.music.silent:
                 section_lufs = ref_lufs
+            # A remix is the dance's own music, so it keeps its own sound (no shaping towards the
+            # song's drums) and its bass and chords (they replace the song's).
             layer = _beat_layer(
                 backend, beat_prompt, analysis, sec, settings.seed, sr,
-                level_lufs=section_lufs, duck_db=-settings.base_level_in_section_db, label=f"{sec_style} beat", say=say,
-                song=base, tone=tone,
+                level_lufs=section_lufs, duck_db=-settings.base_level_in_section_db, label=f"{sec_style} {what}", say=say,
+                song=base, tone=None if remix else tone, drums_only=stems is not None and not remix, gen_seconds=longest,
             )
-            if tone is None:
+            if tone is None and not remix:
                 tone = tone_reference(layer.audio, sr, "the first generated beat")
             carve = False
             if stems is not None:
-                decision = decide_section(stems, layer.audio, layer.start, sec.end, sr, layer.label, manual)
+                decision = decide_section(stems, layer.audio, layer.start, sec.end, sr, layer.label, manual,
+                                          drums_only=not remix, mode=mode if remix else "")
                 layer.stem_db = {k: d.gain_db for k, d in decision.decisions.items()}
                 carve = decision.carve_vocals and layer.stem_db["vocals"] > -6
                 mixes.append(decision)
+            elif remix:  # the song isn't split into parts, so its vocal can't be kept on its own
+                layer.replace = True
+                if idx == 0:
+                    say("The song couldn't be split into parts, so the style sections replace it entirely, vocal included.")
             layer.audio = polish_generated(layer.audio, sr, carve_vocals=carve)
             if not analysis.music.silent:  # as loud as the song was here, and no peakier: no jump, no dip
                 _follow_song(layer, base if stems is None else stems["drums"] + stems["bass"] + stems["other"], sr,
                              60.0 / analysis.tempo)
                 _fit_section(layer, base, stems, sr)
             layer.prompt, layer.span, layer.level_lufs = beat_prompt, (sec.start, sec.end), section_lufs
-            layer.meta = {**layer.meta, "kind": "beat", "carve": carve, "fit_db": layer.gain_db}
+            layer.meta = {**layer.meta, "kind": "beat", "carve": carve, "fit_db": layer.gain_db,
+                          "mode": mode if remix else "drums"}
             layers.append(layer)
 
-    # 4. Quiet stretches where the dancer keeps moving: a neutral groove at the same tempo, so the
-    #    style sections still stand out against it.
+    # 4. Quiet stretches where the dancer keeps moving: a stripped-back groove at the same tempo, so
+    #    the style sections still stand out against it. With no song, the music bed for the whole video.
+    bed = analysis.music.silent
     for q in plan.fills:
-        step(f"Generating fill for {fmt_time(q.start)}-{fmt_time(q.end)}")
+        step(f"Generating {'the music bed' if bed else 'fill'} for {fmt_time(q.start)}-{fmt_time(q.end)}")
         layers.append(
             _beat_layer(
                 backend, prompts.fill_prompt, analysis, q, settings.seed, sr,
-                level_lufs=ref_lufs - 2, duck_db=0, label="fill", say=say, tone=tone,
+                level_lufs=ref_lufs - 2, duck_db=0, label="music bed" if bed else "fill", say=say,
+                tone=None if bed else tone,  # a full track isn't shaped like the style's drums
+                drums_only=stems is not None,
             )
         )
-        if tone is None:
+        if tone is None and not bed:
             tone = tone_reference(layers[-1].audio, sr, "the first generated beat")
         layers[-1].audio = polish_generated(layers[-1].audio, sr)
         layers[-1].prompt, layers[-1].span, layers[-1].level_lufs = prompts.fill_prompt, (q.start, q.end), ref_lufs - 2
@@ -539,10 +573,14 @@ def generate(
     progress(0.96, "Writing video")
     video_out = mux_video(analysis.video_path, audio_out, analysis.work_dir / f"edited_{tag}.mp4", analysis.info)
     progress(1.0, "Done")
+    shaped = "fills and sound effects" if remix else "beats, fills and sound effects"
     blend = ("" if tone is None else
-             f"beats, fills and sound effects shaped towards the sound of {tone.source}"
+             (f"{shaped} shaped towards the sound of {tone.source}" if tone.profile is not None
+              else f"{shaped} kept to the song's bandwidth")
              + (f" (it stops at {tone.bandwidth / 1000:.1f} kHz, so they do too)" if tone.bandwidth < 18000 else "")
-             + "; beats come in on the one and hand back at the end of a bar, with level matched to the song"
+             + ("; in the style sections the song switches to the dance's own music, which comes in on the one and "
+                "hands back at the end of a bar, level matched to the song" if remix and plan.sections else
+                "; beats come in on the one and hand back at the end of a bar, with level matched to the song")
              + _fit_note(layers))
     report = _report(backend, plan, events, layers, notes, mixes, info, settings, stems is not None, base, whole, prompts,
                      blend)
@@ -566,6 +604,32 @@ def _highpass(audio: np.ndarray, sr: int, hz: float = 30.0) -> np.ndarray:
     return np.ascontiguousarray(out.T, dtype=np.float32)
 
 
+TONAL_SHARE = 0.10  # a beat with more of its sound than this in bass / chords / melody gets split
+
+
+def _keep_drums(raw: np.ndarray, sr: int, work_dir: Path, label: str, say: Callable[[str], None] = _noop) -> np.ndarray:
+    """Over a song, a style beat is drums and percussion only: the song's own bass, chords and melody
+    keep playing, and a second set would clash with them. The prompt asks for drums only; if the
+    generation came back with its own bass or chords anyway, Demucs splits it and only its drums
+    are kept. A beat that's already (nearly) all drums is left untouched, with no separation artefacts."""
+    try:
+        path = write_wav(Path(work_dir) / f"beat_{hashlib.sha1(raw.tobytes()).hexdigest()[:16]}.wav", raw, sr, bits=24)
+        parts = separate(path)
+    except Exception as e:  # noqa: BLE001 - separation is a safety net; never fail the edit over it
+        say(f"Couldn't check the {label} for bass or chords ({type(e).__name__}); it's used as generated.")
+        return raw
+    if parts is None:
+        return raw
+    parts = {k: _fit_length(v, len(raw)) for k, v in parts.items()}
+    total = sum(float(np.mean(np.square(v))) for v in parts.values()) + 1e-12
+    tonal = sum(float(np.mean(np.square(parts[k]))) for k in ("bass", "other", "vocals")) / total
+    if tonal < TONAL_SHARE:
+        return raw
+    say(f"The {label} came with its own bass or chords ({tonal:.0%} of its sound), so only its drums are used: "
+        "the song's own parts keep playing under it.")
+    return parts["drums"].astype(np.float32)
+
+
 def _beat_layer(
     backend: Backend,
     prompt: str,
@@ -579,8 +643,13 @@ def _beat_layer(
     say: Callable[[str], None] = _noop,
     song: np.ndarray | None = None,
     tone: ToneRef | None = None,
+    drums_only: bool = False,
+    gen_seconds: float | None = None,
 ) -> Layer:
     """Generate a beat at the song's tempo, stretch it to match and lock it onto the song's bars.
+
+    `drums_only`: over a song, only the beat's drums and percussion are kept (see _keep_drums).
+    `gen_seconds`: generate for this long a span (sections in one style share one generation).
 
     `span` starts and ends on bar lines (see plan_generation). The generated groove's own "one"
     lands on the song's: it comes in on the bar line (fading in over a fraction of a beat just
@@ -590,8 +659,10 @@ def _beat_layer(
     # The song's exact local tempo around this span (from the tracked beats).
     period, _ = local_beat_line(analysis.grid, span.start, span.end, analysis.tempo)
     bpm = 60.0 / period
-    gen_len = min(MAX_SECONDS, span.length + 4.0)
+    gen_len = min(MAX_SECONDS, max(span.length, gen_seconds or 0.0) + 4.0)
     raw = backend.loop(prompt, gen_len, bpm, seed)
+    if drums_only:
+        raw = _keep_drums(raw, sr, analysis.work_dir, label, say)
     fit = fit_loop_to_tempo(raw, sr, bpm)
     if not fit.matched:
         measured = f"{fit.measured_bpm:.0f}" if fit.measured_bpm else "an unclear"
@@ -871,6 +942,18 @@ def summary_markdown(analysis: Analysis, settings: GenerateSettings) -> str:
                 line += f" The AI detected {detected.name} ({detected.confidence:.0%})."
             lines.insert(1, line)
             guess = None
+    if guess is not None and guess.unsure():
+        model_top = guess.model[0][0] if guess.model else None
+        if model_top and model_top != guess.key and guess.key != "vogue" and model_top in PRESETS:
+            other = f"the trained model says **{PRESETS[model_top].name}**"
+        else:
+            second = guess.runner_up()
+            other = f"it's only {guess.confidence:.0%} sure" + (
+                f" (next closest: {PRESETS[second[0]].name})" if second else "")
+        line = (f"**Dance style: AI unsure, please check.** Best guess **{guess.name}**, but {other}. "
+                "If that's wrong, pick the right one in **Dance style**: the music is styled to match it.")
+        lines.insert(1, line)
+        guess = None
     if guess is not None:
         line = f"**Dance style (detected by AI):** **{guess.name}** · {guess.confidence:.0%} sure"
         if why:

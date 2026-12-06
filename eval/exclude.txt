@@ -1,0 +1,27 @@
+# Clips checked by eye (eval/sheets) that don't show their style clearly enough to test on.
+vogue/commons_0c0c41cc_0.mp4  # stage show: dancers tiny and far away, two at once
+vogue/commons_0c0c41cc_1.mp4  # same, no dancer found
+vogue/commons_0c0c41cc_2.mp4  # same
+vogue/commons_17029178_1.mp4  # host with a microphone walking about, not dancing
+vogue/commons_17029178_2.mp4  # mostly people standing between rounds
+vogue/commons_75da9c39_0.mp4  # crowd and people walking across the camera
+vogue/commons_90b30da3_0.mp4  # big hall: dancers tiny and far away
+vogue/commons_90b30da3_1.mp4  # same
+vogue/commons_90b30da3_2.mp4  # same
+vogue/commons_b4d845a5_2.mp4  # camera pans over the audience
+vogue/commons_b8399d95_0.mp4  # dark crowd shot, dancer barely visible
+vogue/commons_b8399d95_1.mp4  # same
+vogue/commons_b8399d95_2.mp4  # same
+hiphop/mixkit_453_0.mp4       # posing with a boombox, not dancing
+hiphop/mixkit_447_0.mp4       # filmed from straight above
+hiphop/mixkit_4855_0.mp4      # walking more than dancing
+hiphop/mixkit_40369_0.mp4     # faces and hands in close-up, no full body
+hiphop/mixkit_40354_0.mp4     # several people around a car, camera passes in front
+hiphop/mixkit_40360_0.mp4     # several people around a car
+popping/mixkit_3611_0.mp4     # masked close-up, upper body only
+popping/mixkit_3613_0.mp4     # masked close-up, upper body only
+popping/mixkit_3630_0.mp4     # masked close-up, upper body only
+breaking/commons_15713c03_0.mp4  # "Break Dancer" is a fairground ride, not a dancer
+breaking/commons_15713c03_1.mp4  # same
+breaking/commons_15713c03_2.mp4  # same
+breaking/commons_52e98178_0.mp4  # video is rotated sideways

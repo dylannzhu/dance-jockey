@@ -6,3 +6,5 @@ outputs/
 models/
 *.part
 demo_clips/
+eval/raw/
+eval/clips/**/*.mp4

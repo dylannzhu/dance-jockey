@@ -38,8 +38,13 @@ PROFILES: dict[str, dict[str, tuple[float, float]]] = {
                "energy": (1.7, 0.6), "hit_rate": (2.2, 0.9), "sharpness": (0.55, 0.15), "arm_spin": (3.8, 1.3)},
     "krump": {"arm_ratio": (0.62, 0.10), "hands_head": (0.20, 0.18), "tilt": (13, 8), "low_hips": (-1.05, 0.3),
               "energy": (2.6, 0.7), "hit_rate": (2.4, 0.9), "sharpness": (0.72, 0.12), "arm_spin": (5.0, 1.8)},
-    "breaking": {"arm_ratio": (0.46, 0.10), "hands_head": (0.04, 0.08), "tilt": (26, 14), "low_hips": (-0.7, 0.4),
-                 "energy": (2.0, 0.7), "hit_rate": (1.8, 0.8), "sharpness": (0.50, 0.15), "arm_spin": (3.0, 1.2)},
+    # Measured on 21 real breaking clips (scripts/eval_style.py; Wikimedia Commons and Mixkit): median, and
+    # spread from the middle half, never tighter than the old estimate. Real breaking spends far more time
+    # tilted and near the floor than first guessed (the old 26 degrees / -0.7 made anything tilted look like
+    # breaking); hands near the head is common too, from hands on the floor in freezes and inversions.
+    # Held out by source video, this took breaking from 86% to 95% right with no other style worse.
+    "breaking": {"arm_ratio": (0.48, 0.10), "hands_head": (0.35, 0.16), "tilt": (81, 57), "low_hips": (-0.32, 0.62),
+                 "energy": (2.0, 1.1), "hit_rate": (1.75, 0.8), "sharpness": (0.50, 0.15), "arm_spin": (3.6, 1.2)},
     "popping": {"arm_ratio": (0.66, 0.10), "hands_head": (0.15, 0.15), "tilt": (5, 5), "low_hips": (-1.2, 0.2),
                 "energy": (1.1, 0.45), "hit_rate": (3.0, 0.9), "sharpness": (0.62, 0.14), "arm_spin": (3.5, 1.3)},
     "house": {"arm_ratio": (0.38, 0.10), "hands_head": (0.08, 0.10), "tilt": (9, 7), "low_hips": (-1.1, 0.3),
@@ -67,6 +72,7 @@ GENRE_HINTS: dict[str, dict[str, float]] = {
 MUSIC_WEIGHT = 0.6  # tags below MIN_TAG_P are ignored; at most, the song moves a style's log-score by this much
 MIN_TAG_P = 0.15  # AI-listening genre guesses weaker than this are too unsure to count
 TEMPERATURE = 1.6  # higher = less confident probabilities
+UNSURE_BELOW = 0.6  # below this the app asks the user to check the style (see StyleGuess.unsure)
 
 # Plain-language reasons, for the feature that sets a style apart.
 _REASONS = {
@@ -97,6 +103,16 @@ class StyleGuess:
 
     def model_agrees(self) -> bool | None:
         return (self.model[0][0] == self.key) if self.model else None
+
+    def unsure(self) -> bool:
+        """Worth asking the user to check: the profiles are under 60% sure, or the trained model names a
+        different style (it can't confirm vogue, which it never saw). On 35 real clips (scripts/eval_style.py)
+        the guesses this lets through were right 91% of the time; the ones it flags, 17%."""
+        if self.chosen:
+            return False
+        if self.confidence < UNSURE_BELOW:
+            return True
+        return bool(self.model) and self.key != "vogue" and self.model[0][0] != self.key
 
     def runner_up(self) -> tuple[str, float] | None:
         return self.ranking[1] if len(self.ranking) > 1 else None

@@ -85,8 +85,19 @@ def decide_section(
     sr: int,
     label: str = "",
     manual_db: dict[str, float] | None = None,
+    drums_only: bool = False,
+    mode: str = "",
 ) -> SectionMix:
-    """Pick a level for every stem in [start, end], under `generated` (the new audio in that span)."""
+    """Pick a level for every stem in [start, end], under `generated` (the new audio in that span).
+
+    `drums_only`: the new audio is drums and percussion only (a style beat over a song), so it
+    replaces the song's drums and nothing else: the bass line, chords and melody carry on, the bass
+    a little lower to make room for the new kick.
+
+    `mode` "remix": the new audio is a full instrumental in the dance's style, so the song switches
+    style here: its vocal carries on on top, its drums, bass and chords are replaced. "switch": the
+    vocal is replaced too.
+    """
     a, b = int(start * sr), int(end * sr)
     parts = {s: stems[s][a:b] for s in STEMS}
     mix = sum(parts.values())
@@ -99,6 +110,22 @@ def decide_section(
     if manual_db is not None:
         for s in STEMS:
             result.decisions[s] = StemDecision(float(manual_db.get(s, 0.0)), "set manually")
+        return result
+
+    if mode in ("remix", "switch"):
+        what = label or "new music"
+        for s in STEMS:
+            rel = _power_db(parts[s]) - mix_db
+            if s == "vocals" and mode == "remix" and rel >= BARELY_THERE_DB:
+                why = (f"the song's vocal ({rel:.0f} dB vs the mix) carries on over the {what}, which is dipped "
+                       "around 2.5 kHz to make room" if result.carve_vocals
+                       else f"the song's vocal-range sound ({rel:.0f} dB vs the mix) carries on over the {what}")
+                result.decisions[s] = StemDecision(0.0, why)
+            elif s == "vocals" and mode == "remix":
+                result.decisions[s] = StemDecision(-120.0, f"no vocal to speak of here ({rel:.0f} dB under the mix), so it goes with the rest")
+            else:
+                result.decisions[s] = StemDecision(-120.0, f"the song switches to the {what} here, so its own {s} make way"
+                                                   if s != "other" else f"the song switches to the {what} here, so its own chords and melody make way")
         return result
 
     gen_profile = band_profile(gen, sr)
@@ -126,6 +153,13 @@ def decide_section(
                 f"the new beat brings its own drums: {overlap:.0%} frequency overlap, hits line up "
                 f"{agree:.0%}, so the original kit gives way",
             )
+        elif s == "bass" and drums_only:
+            gain = -float(np.clip(1 + 3 * overlap, 1, 3))
+            result.decisions[s] = StemDecision(
+                round(gain, 1), "the new beat is drums only, so the song's bass line carries on, a touch lower to make room for the new kick"
+            )
+        elif s != "drums" and drums_only:  # melody, harmony, synths, guitars
+            result.decisions[s] = StemDecision(0.0, "the new beat is drums only, so the song's chords and melody carry on as they are")
         elif s == "bass":
             heavy = low_share > 0.3
             gain = -float(np.clip((3 + 12 * overlap) if heavy else (1 + 5 * overlap), 0, 15))

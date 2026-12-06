@@ -3,9 +3,9 @@
 Stable Audio renders full-band, bright, studio-clean audio. The song taken from a video is
 usually darker, with nothing above about 16 kHz (the AAC encoder cuts it). Laid on top, the
 generated parts sound like a different recording, and two generated beats can sound like two
-different records. So every generated beat and fill is shaped toward one target, the song's own
-long-term spectrum (its instrumental, when it's been split), which makes them blend with the
-song and with each other. Sound effects keep their own character (a boom is meant to be dark),
+different records. Over a song, beats and fills are drums only, standing in for the song's own
+drums, so every one of them is shaped toward one target, the long-term spectrum of the song's
+drums (when it's been split). That makes them blend with the song and with each other. Sound effects keep their own character (a boom is meant to be dark),
 so only their top end is brought into line, and pitched ones are tuned to the song's key.
 
 The song is also a mastered record: its peaks are already limited. A raw generated beat is far
@@ -32,7 +32,7 @@ QUIET = 1e-4  # frames below this RMS are silence and don't count towards a spec
 class ToneRef:
     """What generated audio is shaped towards."""
 
-    profile: np.ndarray  # dB per band (CENTRES), relative to the 200 Hz - 4 kHz average
+    profile: np.ndarray | None  # dB per band (CENTRES), relative to the 200 Hz - 4 kHz average; None: bandwidth only
     bandwidth: float  # Hz: above this the reference has next to nothing
     source: str = "the song"
     crest_db: float | None = None  # peak level minus loudness (LUFS): how hard it's been limited
@@ -102,18 +102,26 @@ def match_punch(audio: np.ndarray, ref: ToneRef | None, sr: int, max_reduction_d
 
 
 def song_tone(song: np.ndarray, stems: dict[str, np.ndarray] | None, sr: int) -> ToneRef | None:
-    """The target for every generated part: the tonal balance of the song's instrumental (its
-    vocal would skew the mids), with the bandwidth of the song as recorded (separated stems carry
-    faint artefacts up to 22 kHz that the recording itself doesn't have). None if it's silent."""
+    """The target for every generated beat and fill, None if the song is silent.
+
+    Over a song they're drums and percussion only, standing in for the song's own drums, so they
+    are shaped like the song's drums sound: the same recording, the same mix. The bandwidth is the
+    song's as recorded (separated stems carry faint artefacts up to 22 kHz the recording doesn't
+    have). Without stems, or for a song with next to no drums, only the bandwidth is matched:
+    drums shaped like a whole song would come out with boomy lows and honking mids.
+    """
     whole = tone_reference(song, sr)
-    if whole is None or not stems:
-        return whole
-    inst = tone_reference(stems["drums"] + stems["bass"] + stems["other"], sr, "the song's instrumental")
-    if inst is None:
-        return whole
-    inst.bandwidth = whole.bandwidth
-    inst.crest_db = whole.crest_db  # the beat plays with the whole song, vocal included
-    return inst
+    if whole is None:
+        return None
+    drums = stems.get("drums") if stems else None
+    loud_song, loud_drums = loudness_lufs(song, sr), (loudness_lufs(drums, sr) if drums is not None else None)
+    ref = (tone_reference(drums, sr, "the song's drums")
+           if loud_song is not None and loud_drums is not None and loud_drums > loud_song - 15 else None)
+    if ref is None:
+        return ToneRef(None, whole.bandwidth, "the song", whole.crest_db)
+    ref.bandwidth = whole.bandwidth
+    ref.crest_db = whole.crest_db  # the beat plays with the whole song, vocal included
+    return ref
 
 
 def _apply(audio: np.ndarray, gain_db: np.ndarray, sr: int, cutoff: float | None) -> np.ndarray:
@@ -151,6 +159,9 @@ def match_tone(
     if spec is None:
         return audio, 0.0
     own = _profile(*spec)
+    if ref.profile is None:  # bandwidth only
+        cutoff = _cutoff(ref, _bandwidth(*spec), sr)
+        return (audio, 0.0) if cutoff is None else (_apply(audio, np.zeros(len(CENTRES)), sr, cutoff), 0.0)
     diff = np.nan_to_num(ref.profile - own)
     gain = np.clip(amount * diff, -max_cut, max_boost)
     gain[np.nan_to_num(own, nan=-99.0) < -45] = np.minimum(gain[np.nan_to_num(own, nan=-99.0) < -45], 0.0)
@@ -169,8 +180,11 @@ def fit_one_shot(audio: np.ndarray, ref: ToneRef | None, sr: int) -> np.ndarray:
     if spec is None:
         return audio
     own = _profile(*spec)
-    hi = (CENTRES >= 6000) & (CENTRES <= ref.bandwidth) & np.isfinite(own) & np.isfinite(ref.profile)
-    excess = float(np.mean(own[hi] - ref.profile[hi])) if hi.any() else 0.0
+    if ref.profile is None:
+        excess = 0.0
+    else:
+        hi = (CENTRES >= 6000) & (CENTRES <= ref.bandwidth) & np.isfinite(own) & np.isfinite(ref.profile)
+        excess = float(np.mean(own[hi] - ref.profile[hi])) if hi.any() else 0.0
     gain = np.zeros(len(CENTRES))
     if excess > 3.0:
         cut = min(8.0, 0.5 * (excess - 3.0))

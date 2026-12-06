@@ -26,6 +26,7 @@ from .mastering import match_loudness, polish_generated
 from .media import mux_video, write_wav
 from .mixer import Layer, SfxEvent, _fade_shape, attack_time, db_to_gain
 from .music import fit_loop_to_tempo
+from .prompt_formula import tidy_free_text
 from .pipeline import StudioSeed, _beat_layer, _fit_section, _follow_song, _highpass, _inpaint_layer, make_sound, mixdown
 from .sections import Section, fmt_time
 from .stable_audio import StableAudioError
@@ -522,7 +523,7 @@ def _generate_audio(s: Session, kind: str, prompt: str, seconds: float) -> np.nd
     ref = s.seed.ref_lufs
     if kind == "loop":
         bpm = float(s.seed.analysis.tempo)
-        text = prompt if re.search(r"\d+\s*bpm", prompt, re.I) else f"{prompt}, {bpm:.0f} BPM"
+        text = tidy_free_text(prompt, "Music", bpm=bpm, key=getattr(s.seed.analysis, "key", None))
         raw = backend.loop(text, seconds + 1.0, bpm, _next_seed(s))
         fit = fit_loop_to_tempo(raw, SAMPLE_RATE, bpm)
         if not fit.matched:
@@ -532,7 +533,7 @@ def _generate_audio(s: Session, kind: str, prompt: str, seconds: float) -> np.nd
         audio = audio[: int(seconds * SAMPLE_RATE)]
         audio = match_loudness(audio, ref - 3.0, SAMPLE_RATE)
     else:
-        raw = backend.sfx(prompt, seconds, _next_seed(s), "texture")
+        raw = backend.sfx(tidy_free_text(prompt, "SFX"), seconds, _next_seed(s), "texture")
         audio = match_loudness(_highpass(raw, SAMPLE_RATE), ref - 6.0, SAMPLE_RATE)
     return polish_generated(audio.astype(np.float32), SAMPLE_RATE)
 
@@ -628,6 +629,12 @@ def _regen_layer(s: Session, c: Clip, prompt: str) -> None:
         raise StudioError("Regenerate sound effects from the sound list instead.")
     seed, analysis, layer = s.seed, s.seed.analysis, c.layer
     prompt = prompt or layer.prompt
+    # A remix section is the dance's full music (the song switches style there), not drums alone.
+    remix = layer.meta.get("mode") in ("remix", "switch")
+    if layer.meta.get("kind") in ("beat", "fill"):  # a typed prompt gets the formula's tag and tempo
+        bed = layer.meta.get("kind") == "fill" and analysis.music.silent
+        prompt = tidy_free_text(prompt, "Music" if (bed or remix) else "Instrument", bpm=analysis.tempo,
+                                key=getattr(analysis, "key", None) if remix else None)
     span_len = (layer.span[1] - layer.span[0]) if layer.span else s.length(c)
     lead_in = float(layer.meta.get("preroll", 0.0))  # a beat's clip starts this far before its bar line
     span = Section(max(0.0, c.start + lead_in), min(analysis.duration, c.start + lead_in + span_len))
@@ -648,7 +655,9 @@ def _regen_layer(s: Session, c: Clip, prompt: str) -> None:
         level = layer.level_lufs if layer.level_lufs is not None else seed.ref_lufs
         new = _beat_layer(backend, prompt, analysis, span, _next_seed(s), SAMPLE_RATE, level_lufs=level,
                           duck_db=layer.duck_db, label=layer.label, say=notes.append,
-                          song=seed.base if kind == "beat" else None, tone=seed.tone)
+                          song=seed.base if kind == "beat" else None,
+                          tone=None if (remix or (kind == "fill" and analysis.music.silent)) else seed.tone,
+                          drums_only=seed.stems is not None and not remix)
         new.audio = polish_generated(new.audio, SAMPLE_RATE, carve_vocals=bool(layer.meta.get("carve")))
     audio = new.audio
     if kind == "beat" and not analysis.music.silent:

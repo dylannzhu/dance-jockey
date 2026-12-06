@@ -1,0 +1,165 @@
+breaking/commons_0676ce89_0.mp4          rules=krump     (47%)  model=breaking  tracked=97%
+breaking/commons_0676ce89_1.mp4          rules=breaking  (55%)  model=breaking  tracked=98%
+breaking/commons_0676ce89_2.mp4          rules=breaking  (80%)  model=breaking  tracked=97%
+breaking/commons_15713c03_0.mp4          rules=None      (0%)  model=None      tracked=0%
+breaking/commons_52ea8178_0.mp4          rules=breaking  (100%)  model=breaking  tracked=97%
+breaking/commons_87365e05_0.mp4          rules=breaking  (100%)  model=breaking  tracked=94%
+INFO: [environment.cc:36] Creating LiteRT environment with options
+INFO: [accelerator_registry.cc:54] RegisterAccelerator: ptr=0000026CC30FF280, name=CpuAccelerator
+INFO: [cpu_registry.cc:75] XNNPACK CPU accelerator registered.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+INFO: [compiled_model.cc:1277] Flatbuffer model initialized directly from incoming litert model.
+INFO: [environment.cc:36] Creating LiteRT environment with options
+INFO: [accelerator_registry.cc:54] RegisterAccelerator: ptr=0000026CC014F5B0, name=CpuAccelerator
+INFO: [cpu_registry.cc:75] XNNPACK CPU accelerator registered.
+INFO: [compiled_model.cc:1277] Flatbuffer model initialized directly from incoming litert model.
+breaking/commons_904e04f2_0.mp4          rules=krump     (97%)  model=breaking  tracked=89%
+breaking/commons_e805ce78_0.mp4          rules=breaking  (99%)  model=breaking  tracked=96%
+breaking/commons_e805ce78_1.mp4          rules=breaking  (100%)  model=breaking  tracked=96%
+breaking/commons_e805ce78_2.mp4          rules=breaking  (100%)  model=breaking  tracked=99%
+breaking/mixkit_10349_0.mp4              rules=breaking  (87%)  model=breaking  tracked=99%
+breaking/mixkit_3627_0.mp4               rules=breaking  (100%)  model=breaking  tracked=100%
+breaking/mixkit_3628_0.mp4               rules=breaking  (49%)  model=breaking  tracked=100%
+breaking/mixkit_36741_0.mp4              rules=breaking  (100%)  model=breaking  tracked=100%
+breaking/mixkit_444_0.mp4                rules=breaking  (100%)  model=breaking  tracked=95%
+INFO: [environment.cc:36] Creating LiteRT environment with options
+INFO: [accelerator_registry.cc:54] RegisterAccelerator: ptr=0000026CBB923A50, name=CpuAccelerator
+INFO: [cpu_registry.cc:75] XNNPACK CPU accelerator registered.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+WARNING: [model_load.cc:438] Sparsity tensors may not yet be fully supported.
+INFO: [compiled_model.cc:1277] Flatbuffer model initialized directly from incoming litert model.
+INFO: [environment.cc:36] Creating LiteRT environment with options
+INFO: [accelerator_registry.cc:54] RegisterAccelerator: ptr=0000026CC16D4000, name=CpuAccelerator
+INFO: [cpu_registry.cc:75] XNNPACK CPU accelerator registered.
+INFO: [compiled_model.cc:1277] Flatbuffer model initialized directly from incoming litert model.
+breaking/mixkit_444_1.mp4                rules=breaking  (100%)  model=breaking  tracked=96%
+breaking/mixkit_449_0.mp4                rules=breaking  (100%)  model=breaking  tracked=81%
+breaking/mixkit_452_0.mp4                rules=breaking  (100%)  model=breaking  tracked=98%
+breaking/mixkit_452_1.mp4                rules=breaking  (100%)  model=breaking  tracked=100%
+breaking/mixkit_458_0.mp4                rules=breaking  (100%)  model=breaking  tracked=91%
+breaking/mixkit_458_1.mp4                rules=breaking  (100%)  model=breaking  tracked=96%
+breaking/mixkit_488_0.mp4                rules=hiphop    (61%)  model=waacking  tracked=100%
+hiphop/mixkit_10348_0.mp4                rules=krump     (42%)  model=breaking  tracked=100%
+hiphop/mixkit_40354_0.mp4                rules=house     (33%)  model=breaking  tracked=97%
+hiphop/mixkit_40360_0.mp4                rules=breaking  (82%)  model=house     tracked=73%
+hiphop/mixkit_40367_0.mp4                rules=krump     (39%)  model=breaking  tracked=98%
+hiphop/mixkit_40369_0.mp4                rules=vogue     (76%)  model=hiphop    tracked=98%
+hiphop/mixkit_447_0.mp4                  rules=vogue     (53%)  model=breaking  tracked=100%
+hiphop/mixkit_453_0.mp4                  rules=popping   (50%)  model=popping   tracked=100%
+hiphop/mixkit_4855_0.mp4                 rules=house     (44%)  model=house     tracked=100%
+hiphop/mixkit_51304_0.mp4                rules=vogue     (36%)  model=waacking  tracked=100%
+hiphop/mixkit_51314_0.mp4                rules=vogue     (41%)  model=hiphop    tracked=100%
+popping/commons_9b499966_0.mp4           rules=vogue     (51%)  model=waacking  tracked=100%
+popping/mixkit_3611_0.mp4                rules=krump     (82%)  model=breaking  tracked=74%
+popping/mixkit_3613_0.mp4                rules=krump     (96%)  model=breaking  tracked=72%
+popping/mixkit_3630_0.mp4                rules=breaking  (100%)  model=breaking  tracked=73%
+popping/mixkit_3633_0.mp4                rules=breaking  (71%)  model=breaking  tracked=99%
+vogue/commons_0c0c41cc_0.mp4             rules=hiphop    (37%)  model=krump     tracked=100%
+vogue/commons_0c0c41cc_1.mp4             rules=None      (0%)  model=None      tracked=0%
+vogue/commons_0c0c41cc_2.mp4             rules=vogue     (71%)  model=waacking  tracked=88%
+vogue/commons_17029178_0.mp4             rules=breaking  (68%)  model=breaking  tracked=100%
+vogue/commons_17029178_1.mp4             rules=house     (68%)  model=waacking  tracked=100%
+vogue/commons_17029178_2.mp4             rules=house     (55%)  model=waacking  tracked=100%
+vogue/commons_75da9c39_0.mp4             rules=hiphop    (39%)  model=breaking  tracked=98%
+vogue/commons_75da9c39_1.mp4             rules=breaking  (100%)  model=breaking  tracked=98%
+vogue/commons_75da9c39_2.mp4             rules=vogue     (74%)  model=krump     tracked=100%
+vogue/commons_7724c019_0.mp4             rules=house     (34%)  model=popping   tracked=99%
+vogue/commons_7724c019_1.mp4             rules=vogue     (32%)  model=krump     tracked=100%
+vogue/commons_7724c019_2.mp4             rules=breaking  (100%)  model=breaking  tracked=99%
+vogue/commons_90b30da3_0.mp4             rules=breaking  (100%)  model=breaking  tracked=88%
+vogue/commons_90b30da3_1.mp4             rules=breaking  (96%)  model=breaking  tracked=91%
+vogue/commons_90b30da3_2.mp4             rules=krump     (74%)  model=breaking  tracked=97%
+vogue/commons_b4d845a5_0.mp4             rules=vogue     (40%)  model=krump     tracked=100%
+vogue/commons_b4d845a5_1.mp4             rules=vogue     (67%)  model=krump     tracked=99%
+vogue/commons_b4d845a5_2.mp4             rules=krump     (70%)  model=house     tracked=99%
+vogue/commons_b8399d95_0.mp4             rules=krump     (52%)  model=house     tracked=90%
+vogue/commons_b8399d95_1.mp4             rules=breaking  (100%)  model=breaking  tracked=71%
+vogue/commons_b8399d95_2.mp4             rules=breaking  (55%)  model=breaking  tracked=59%
+
+58 clips, 2 with no dancer found
+
+style      clips  rules right  model right   rules mostly said
+breaking      21         86%          95%   breaking 18, krump 2, hiphop 1
+hiphop        10          0%          20%   vogue 4, krump 2, house 2
+popping        5          0%           0%   krump 2, breaking 2, vogue 1
+vogue         20         25%          n/a   breaking 7, vogue 5, house 3
+
+rules: 41% of clips right, 28% averaged over styles
+model: 38% averaged over the styles it knows (no vogue)
+when rules and model agree (29 clips): right 62%
+when they disagree (27 clips): rules right 19%, model right 15%
+rules confidence >= 60% (36 clips): right 53%; below (20): right 20%
+most common mistakes (true -> said): vogue->breaking x7, hiphop->vogue x4, vogue->house x3, vogue->krump x3, breaking->krump x2, hiphop->krump x2
