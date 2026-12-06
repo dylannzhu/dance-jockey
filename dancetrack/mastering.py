@@ -91,7 +91,7 @@ def polish_generated(audio: np.ndarray, sr: int = SAMPLE_RATE, carve_vocals: boo
     return np.ascontiguousarray(out.T, dtype=np.float32)
 
 
-def glue_mix(mix: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
+def glue_mix(mix: np.ndarray, sr: int = SAMPLE_RATE, dense: bool = False) -> np.ndarray:
     """Bus compression for a mix that is all generated (a new track, no song under it).
 
     A song brings its own mastering, so its peaks sit ~8-9 dB above its loudness; raw generated
@@ -104,8 +104,14 @@ def glue_mix(mix: np.ndarray, sr: int = SAMPLE_RATE) -> np.ndarray:
     if not active.size:
         return mix
     rms_db = _db(float(np.sqrt(np.mean(np.square(active)))))
-    comp = Pedalboard([Compressor(threshold_db=rms_db - 3, ratio=3, attack_ms=5, release_ms=120)])
-    return np.ascontiguousarray(comp(np.ascontiguousarray(mix.T, dtype=np.float32), sr).T, dtype=np.float32)
+    stages = [Compressor(threshold_db=rms_db - 3, ratio=3, attack_ms=5, release_ms=120)]
+    if dense:
+        # Bold/experimental put a sound effect on nearly every move: dozens more transients, and the
+        # limiter alone left a new track at -14.8 LUFS of -11 (measured). A second, fast stage on the
+        # peaks the first lets through brings it to about -11.7.
+        stages.append(Compressor(threshold_db=rms_db - 3, ratio=4, attack_ms=1, release_ms=80))
+    out = Pedalboard(stages)(np.ascontiguousarray(mix.T, dtype=np.float32), sr)
+    return np.ascontiguousarray(out.T, dtype=np.float32)
 
 
 def limiter_gain(
@@ -164,7 +170,15 @@ def master(
     def run(db: float) -> tuple[np.ndarray, np.ndarray]:
         scaled = src * 10 ** (db / 20)
         g = limiter_gain(scaled, sr, ceiling_db)
-        return (scaled * g[:, None]).astype(np.float32), g
+        x = (scaled * g[:, None]).astype(np.float32)
+        over = true_peak_db(x) - ceiling_db
+        if over > 0:
+            # Inter-sample peaks the limiter's margin didn't cover (dense, lined-up transients):
+            # limit those peaks harder rather than trim the whole mix afterwards, which cost a
+            # measured new track 1.3 dB of loudness (-12.5 LUFS of -11).
+            g = limiter_gain(scaled, sr, ceiling_db - over - 0.1)
+            x = (scaled * g[:, None]).astype(np.float32)
+        return x, g
 
     x, g = run(0.0)
     if target_lufs is not None and loudness_lufs(src, sr) is not None:

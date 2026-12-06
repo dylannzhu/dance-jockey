@@ -14,6 +14,7 @@ from dancetrack.config import OUTPUT_DIR, stability_api_key
 from dancetrack.media import MediaError
 from dancetrack.motion import NoDancerError
 from dancetrack.pipeline import (
+    intensify,
     GenerateSettings, analyze, edit_regions, freeze_spans, generate, guide_preview, hits_table, set_style,
     summary_markdown,
 )
@@ -53,7 +54,7 @@ def build_settings(analysis, extra, edit_text, sfx_mode, sfx_level, section_beat
                    fill_quiet, inpaint, backend, seed, separate_stems=True, stem_mode="auto",
                    vocals_db=0, drums_db=-12, bass_db=-6, other_db=-4, master_target="stage",
                    sfx_amount="balanced", freeze_cuts="off", rhythm_guide="off", guide_rec=None,
-                   guide_follow=0.5, soundtrack="edit") -> GenerateSettings:
+                   guide_follow=0.5, soundtrack="edit", adventure="faithful") -> GenerateSettings:
     try:
         edit_regions = parse_sections(edit_text, analysis.duration)
     except ValueError as e:
@@ -84,6 +85,7 @@ def build_settings(analysis, extra, edit_text, sfx_mode, sfx_level, section_beat
         guide_recording=guide_rec or "",
         guide_follow=float(guide_follow if guide_follow is not None else 0.5),
         soundtrack=soundtrack if soundtrack in ("edit", "new") else "edit",
+        adventure=adventure if adventure in ("faithful", "bold", "experimental") else "faithful",
     )
 
 
@@ -97,6 +99,7 @@ def soundtrack_default(analysis):
 
 def figure(analysis, settings, events=None):
     """The timeline: music, dance, hits, style sections and the freezes the music can stop for."""
+    settings = intensify(settings)  # the freezes the chosen sound character cuts the music on
     freezes = freeze_spans(analysis, edit_regions(analysis, settings))
     return timeline_figure(analysis, settings.sections, events, edit_regions=settings.edit_regions,
                            freezes=freezes, freeze_cuts=settings.freeze_cuts != "off")
@@ -318,6 +321,15 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
                          "song itself isn't used (for songs that aren't royalty-free; chosen for you when Stability "
                          "has flagged one). It covers the whole video.",
                 )
+                adventure = gr.Radio(
+                    [("Faithful", "faithful"), ("Bold", "bold"), ("Experimental", "experimental")],
+                    value="faithful", label="Sound character", elem_id="dt-adventure",
+                    info="How far the edit oversteps your song. Faithful: a few well-placed sounds. Bold: sound "
+                         "effects on most moves, louder, a twist on each, the song further down under the beats, and "
+                         "it cuts out when the dancer freezes. Experimental: a sound on nearly every move (light ticks "
+                         "on the small ones), the beats take over, and the song drops out before each big hit. "
+                         "Everything stays on the beat. Bold and Experimental design 4-5 sounds (more credits).",
+                )
 
                 with gr.Group():
                     gr.Markdown(
@@ -466,7 +478,7 @@ with gr.Blocks(title="DanceTrack Editor") as demo:
 
     gen_args = [edit_box, sfx_mode, sfx_level, section_beat, base_level, fill_quiet, inpaint, backend, seed,
                 separate_stems, stem_mode, vocals_db, drums_db, bass_db, other_db, master_target, sfx_amount,
-                freeze_cuts, rhythm_guide, guide_rec, guide_follow, soundtrack]
+                freeze_cuts, rhythm_guide, guide_rec, guide_follow, soundtrack, adventure]
     # The slider only means something with a guide: it's greyed out while the beats come from the prompt alone.
     rhythm_guide.change(lambda k: (gr.update(visible=k == "recording"), gr.update(interactive=k != "off")),
                         inputs=rhythm_guide, outputs=[guide_rec, guide_follow])

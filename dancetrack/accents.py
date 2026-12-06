@@ -28,6 +28,7 @@ AMOUNTS: dict[str, tuple[float, float, float, float]] = {
     "minimal": (0.8, 4.0, 0.1, 8.0),
     "balanced": (0.6, 2.0, 0.15, 4.0),
     "busy": (0.4, 1.0, 0.1, 2.0),
+    "max": (0.3, 0.5, 0.05, 1.0),  # Experimental: most moves, as close as every half-beat; the weak ones as ticks
 }
 # How far a sound may be nudged onto the music's grid. Viewers notice sound arriving *before* the move
 # sooner than sound arriving just after it, so the window is lopsided.
@@ -69,7 +70,7 @@ def select_accents(
         t, snapped = _snap(h.time, grid, period)
         if h.strength >= IMPACT_STRENGTH and t - last_impact >= IMPACT_GAP_BEATS * period:
             role, last_impact = "impact", t
-        elif amount == "busy" and h.strength < 0.5:
+        elif amount in ("busy", "max") and h.strength < 0.5:
             role = "tick"
         else:
             role = "accent"

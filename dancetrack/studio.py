@@ -28,7 +28,7 @@ from .mixer import Layer, SfxEvent, _fade_shape, attack_time, db_to_gain
 from .music import fit_loop_to_tempo
 from .prompt_formula import tidy_free_text
 from .pipeline import (
-    StudioSeed, _beat_layer, _fit_section, _follow_song, _highpass, _inpaint_layer, freeze_cuts, make_sound, mixdown,
+    INTENSITY, StudioSeed, _beat_layer, _fit_section, _follow_song, _highpass, _inpaint_layer, freeze_cuts, make_sound, mixdown,
 )
 from .sections import Section, fmt_time
 from .stable_audio import StableAudioError
@@ -258,7 +258,8 @@ def render_preview(s: Session) -> Path:
     events, layers, track_db = build_mix_inputs(s)
     mix, _, _ = mixdown(seed.base, events, layers, seed.stems, seed.regions, seed.whole, None,
                         SAMPLE_RATE, track_db=track_db, preview=True,
-                        cuts=freeze_cuts(seed.settings, seed.freezes), cut_style=seed.settings.freeze_cuts)
+                        cuts=freeze_cuts(seed.settings, seed.freezes), cut_style=seed.settings.freeze_cuts,
+                        dense=seed.settings.adventure in INTENSITY)
     s.version += 1
     path = write_wav(s.dir / f"preview_{s.version}.wav", mix)
     old, s.preview = s.preview, path
@@ -274,7 +275,8 @@ def export(s: Session) -> dict:
         events, layers, track_db = build_mix_inputs(s)
         mix, bus, info = mixdown(seed.base, events, layers, seed.stems, seed.regions, seed.whole,
                                  seed.settings.master_target, SAMPLE_RATE, track_db=track_db,
-                                 cuts=freeze_cuts(seed.settings, seed.freezes), cut_style=seed.settings.freeze_cuts)
+                                 cuts=freeze_cuts(seed.settings, seed.freezes), cut_style=seed.settings.freeze_cuts,
+                        dense=seed.settings.adventure in INTENSITY)
     tag = time.strftime("%H%M%S")
     audio = write_wav(s.dir / f"studio_mix_{tag}.wav", mix, bits=24)
     generated = write_wav(s.dir / f"studio_generated_only_{tag}.wav", bus, bits=24)

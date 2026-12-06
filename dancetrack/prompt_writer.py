@@ -19,12 +19,15 @@ import hashlib
 import json
 import os
 import re
-from dataclasses import asdict, dataclass, field
+import zlib
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 from .config import CACHE_DIR
 from .styles import PRESETS, SOUND_WEIGHTS, Style
-from .prompt_formula import PromptParts, compose
+from .prompt_formula import PromptParts, compose, same_genre
+
+_compose = compose
 
 CLAUDE_MODEL = "claude-opus-5-5"
 WRITER_VERSION = 7  # bump to invalidate cached plans when the instructions change
@@ -127,6 +130,8 @@ too (syncopated hits and hard stops, or a smooth rolling groove). Add the user's
 same beat: the editor generates it once and plays it in each, so they share one kit. The fill (if \
 fills are listed and there is a song), for stretches where the music drops out, is a sparse, \
 stripped-back version of the same drums, so the style sections still stand out against it.
+
+When adventure is given, the edit oversteps the song more (the editor adds more sound effects, up to max_sounds distinct ones, and turns the song further down), so make every part bigger while keeping every rule above (one-shots isolated with a clean attack, drums-only beats over a song, the song's tempo): "bold": one unexpected genre crossover as the influence, one extra texture in each part, a characterful twist on each one-shot (a gritty edge, a sub drop, a reversed swell). "experimental": the same, busier and bigger: fills and build-ups, high energy, in-your-face production. Sounds should still sound good together: musical hits, not noise.
 
 Also write song_read: one plain sentence on how you read this song and dance, and for each sound \
 and beat a short "why" tying it to the measurements. A variation number is given: when it changes, \
@@ -235,7 +240,7 @@ def _plan_from_claude(data: dict, context: dict, tempo: float) -> PromptPlan:
     key = context["song"].get("key")
     key = key if key and key != "unclear" else ""
     sounds: list[SoundSpec] = []
-    for s in data.get("sounds", [])[:MAX_SOUNDS]:
+    for s in data.get("sounds", [])[:int(context.get("max_sounds", MAX_SOUNDS))]:
         if s.get("weight") not in SOUND_WEIGHTS or not s.get("sound"):
             continue
         sid = str(s["id"]).strip() or f"sound{len(sounds) + 1}"
@@ -368,8 +373,56 @@ def _song_percussion(context: dict) -> list[str]:
     return [_SONG_PERCUSSION[i] for i in heard if i in _SONG_PERCUSSION][:2]
 
 
+# How far a prompt strays from the obvious (GenerateSettings.adventure). What never changes: the tempo
+# and key, a one-shot's clean attack and ending, and drums-only beats over a song (tonal parts are
+# stripped out of those anyway), so everything still lands on the dance.
+_TWIST = ["with a gritty saturated edge", "layered with a deep sub drop", "with a metallic resonant ring",
+          "with a quick reversed swell into the hit", "with a crunchy bitcrushed layer", "with a rubbery pitch bend"]
+_CROSSOVER = ["drum and bass", "jersey club", "Chicago footwork", "UK garage", "amapiano", "baile funk",
+              "industrial techno", "glitch hop", "Afrobeats", "breakbeat"]
+_DRUM_TEXTURE = ["metallic found-sound percussion", "glitchy stuttered snares", "distorted 808 kicks",
+                 "reversed percussion", "bitcrushed hi-hats", "industrial clanks"]
+_TONAL_TEXTURE = ["granular synth textures", "modular synth bleeps", "pitched-down vocal chops",
+                  "tape-warped synth pads", "detuned analog lead"]
+
+
+def _pick(pool: list[str], salt: str, n: int = 1, avoid: str = "") -> list[str]:
+    """`n` from `pool`, the same for the same salt (so a seed keeps its ideas), skipping `avoid`."""
+    items = [x for x in pool if not avoid or not same_genre(x, avoid)]
+    start = zlib.crc32(salt.encode()) % len(items)
+    return [items[(start + k) % len(items)] for k in range(n)]
+
+
+def dare(p: PromptParts, adventure: dict | None, salt: str) -> PromptParts:
+    """`p` pushed past the obvious, by `adventure` ({"level": "bold" | "experimental", "seed"})."""
+    level = (adventure or {}).get("level")
+    if level not in ("bold", "experimental"):
+        return p
+    salt = f"{salt}|{adventure.get('seed', 0)}"
+    wild = level == "experimental"
+    if p.track_type == "SFX":  # a twist on the same sound: characterful, still a clean, musical hit
+        return replace(p, subject=f"{p.subject} {_pick(_TWIST, salt)[0]}", production="bold, characterful sound design")
+    drums = p.track_type == "Instrument"
+    textures = _pick(_DRUM_TEXTURE if drums else _TONAL_TEXTURE, salt, 2 if wild else 1)
+    # one crossover for the whole track (per seed), so its parts still sound like one production
+    crossover = _pick(_CROSSOVER, f"crossover|{adventure.get('seed', 0)}", avoid=p.genre)[0]
+    if wild:  # more of everything: busier, bigger, still one groove at the song's tempo
+        return replace(p, influence=crossover, instruments=p.instruments[:4] + textures,
+                       rhythm=", ".join(x for x in (p.rhythm, "busy fills and build-ups over a steady pulse") if x),
+                       mood=", ".join(x for x in (p.mood.split(",")[0], "high-energy and explosive") if x),
+                       production=", ".join(x for x in (p.production, "big, bold, in-your-face production") if x))
+    return replace(p, influence=crossover, instruments=p.instruments[:4] + textures,
+                   rhythm=", ".join(x for x in (p.rhythm, "unexpected fills") if x),
+                   production=", ".join(x for x in (p.production, "bold inventive production") if x))
+
+
 def builtin_plan(context: dict, style: Style, tempo: float, note: str = "") -> PromptPlan:
     """Every prompt built from measurements, in Stable Audio's formula (see prompt_formula.py)."""
+    adventure = context.get("adventure")
+
+    def compose(p: PromptParts) -> str:  # noqa: F811 - every prompt here, pushed as far as `adventure` asks
+        return _compose(dare(p, adventure, f"{p.track_type}|{p.subject}|{p.genre}"))
+
     song_genre, song_mood = _song_words(context)
     silent = bool(context["song"].get("silent"))
     key = context["song"].get("key")
@@ -387,7 +440,8 @@ def builtin_plan(context: dict, style: Style, tempo: float, note: str = "") -> P
     ranked = sorted(groups.items(), key=lambda kv: -sum(a["strength"] for a in kv[1]))
     sounds: list[SoundSpec] = []
     accent_sound: dict[int, str] = {}
-    for move, accs in ranked[:MAX_SOUNDS]:
+    n_sounds = int(context.get("max_sounds", MAX_SOUNDS))
+    for move, accs in ranked[:n_sounds]:
         weight = _weight_for(move, accs)
         sid = re.sub(r"[^a-z]+", "-", move.lower()).strip("-")
         idiom = style.sounds.get(move)
@@ -407,7 +461,7 @@ def builtin_plan(context: dict, style: Style, tempo: float, note: str = "") -> P
         sounds.append(SoundSpec(sid, prompt, weight, why))
         for a in accs:
             accent_sound[a["index"]] = sid
-    for move, accs in ranked[MAX_SOUNDS:]:  # rarer kinds of move share the sound closest in weight
+    for move, accs in ranked[n_sounds:]:  # rarer kinds of move share the sound closest in weight
         want = _LEVELS.index(_weight_for(move, accs))
         closest = min(sounds, key=lambda sp: abs(_LEVELS.index(sp.weight) - want))
         for a in accs:
@@ -523,7 +577,7 @@ def builtin_plan(context: dict, style: Style, tempo: float, note: str = "") -> P
 def write_prompts(context: dict, style: Style, tempo: float, variation: int, prefer_claude: bool = True,
                   log=None) -> PromptPlan:
     """Prompts for this video. Uses Claude when available, otherwise (or on failure) the built-in writer."""
-    payload = {**context, "variation": variation, "max_sounds": MAX_SOUNDS}
+    payload = {**context, "variation": variation, "max_sounds": context.get("max_sounds", MAX_SOUNDS)}
     if not prefer_claude:
         return builtin_plan(context, style, tempo)
     if not claude_available():
