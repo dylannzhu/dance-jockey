@@ -25,8 +25,11 @@ from .music import BEATS_PER_BAR, fit_loop_to_tempo, local_beat_line
 
 GUIDE_KINDS = ("off", "dancer", "recording")
 # Stable Audio's audio-to-audio strength: 0 gives the input back, 1 ignores it. A guide made of rough
-# drums needs most of its sound replaced but its timing kept.
-LOOSE_STRENGTH, TIGHT_STRENGTH = 0.9, 0.55
+# drums needs most of its sound replaced but its timing kept. Measured with Stable Audio 3 on a dancer
+# guide (share of the dancer's off-beat hits kept / spectrogram likeness to the guide): 0.9 kept 11%
+# (it ignored the guide and played its own groove), 0.725 kept 89% / 0.57, 0.55 kept 100% / 0.78
+# (mostly the guide's own synth drums). So the slider stays inside the range that follows the dance.
+LOOSE_STRENGTH, TIGHT_STRENGTH = 0.75, 0.6
 
 
 class GuideError(RuntimeError):
