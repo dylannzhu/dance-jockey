@@ -50,7 +50,7 @@ from .prompt_writer import MAX_SOUNDS, PromptPlan, write_prompts
 from .prompt_formula import tidy_free_text
 from .stems import STEMS, separate
 from .stable_audio import MAX_SECONDS, MIN_INPUT_SECONDS, StableAudioError, refused_before, remember_refusal
-from .style_detect import StyleGuess, detect_section_styles, detect_style
+from .style_detect import StyleGuess, detect_style
 from .styles import PRESETS, ROLES, SOUND_WEIGHTS, get_style
 from .rhythm_guide import GuideError, build_guide, strength_for
 
@@ -539,10 +539,9 @@ def _generate(
         analysis = _without_song(analysis)
     style = get_style(settings.style_key or analysis.style_key, settings.extra_prompt)
     plan = plan_generation(analysis, settings)
-    # The style of each section, so a routine that changes style mid-way gets music to match each part.
-    section_styles = detect_section_styles(analysis.motion, [(s.start, s.end) for s in plan.sections])
-    if analysis.style is not None and analysis.style.chosen:  # the user's choice holds in every section
-        section_styles = [analysis.style] * len(section_styles)
+    # One style for the whole video (detected, or the user's choice), in every section: uploads are short
+    # clips of one style, and detecting each section on its own mislabelled parts of a single-style dance.
+    section_styles = [analysis.style] * len(plan.sections) if analysis.style is not None else []
     backend = make_backend(settings.backend)
     sr = SAMPLE_RATE
     base = load_audio(analysis.audio_path)

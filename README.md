@@ -1,7 +1,7 @@
 # DanceTrack Editor
 
 **Score a dance from the dance itself.** Drop in a dance video and DanceTrack Editor reads the
-choreography: every hit, every freeze, and every change of style. Then **Stable Audio 3** builds the
+choreography: its style, every hit and every freeze. Then **Stable Audio 3** builds the
 music around it. It puts sound effects on the hits, switches the music to the dance's style where
 that style is danced, and cuts the music on the freezes. Everything stays locked to your song's
 tempo, bar lines and key. You get a mastered track, the video, **stems, a one-shot kit and MIDI**
@@ -17,7 +17,7 @@ Built for the Music Hackspace London hackathon (5–6 Dec 2026), Stability AI tr
 
 When you score for dance, the music has to answer the body. A crew's show mix, a competition
 edit or a choreography video needs an impact on the drop, a scratch on the turn, silence on the
-freeze and a genre switch when the dancer switches style. Doing that by hand means scrubbing video
+freeze and music in the dance's own style. Doing that by hand means scrubbing video
 frame by frame and marking hits. Then you have to find or make sounds that fit the song's key,
 tempo and production.
 
@@ -48,7 +48,7 @@ DanceTrack Editor does the spotting and the first draft, and leaves the creative
 |---|---|
 | **Hits**: every sharp stop in the movement | Pose tracking (33 body points). Each hit gets a strength and a move type: drop, jump landing, turn, arm strike or snap, hands framing the face, stomp, body hit |
 | **Freezes**: a hit held still for 1.5 beats or more | Stillness measured relative to that dancer's own range of movement |
-| **Dance style**: vogue, hip-hop, krump, breaking, popping, house, waacking | A classifier trained on real dance video. It works from the movement alone, section by section, so a routine that changes style gets matching music in each part |
+| **Dance style**: vogue, hip-hop, krump, breaking, popping, house, waacking | A classifier trained on real dance video. It works from the movement alone and gives one style for the whole clip, which you can change |
 | **The song**: tempo, beat grid, bar lines, key, energy, drum groove | librosa analysis. AI listening ([CLAP](https://huggingface.co/laion/clap-htsat-unfused)) guesses the genre, mood and instruments |
 | **The song's parts**: vocals, drums, bass, other | [Demucs](https://github.com/facebookresearch/demucs) source separation, cached after the first run |
 
@@ -276,7 +276,7 @@ dance video ─┬─► ffmpeg: extract soundtrack ─► librosa: tempo, beats
 | Pose tracking, hit and freeze detection, movement features | [dancetrack/motion.py](dancetrack/motion.py) |
 | Tempo, beats, onsets, quiet stretches, beat-matching generated loops | [dancetrack/music.py](dancetrack/music.py) |
 | Dance styles: movement signatures, sound vocabulary, the music each style is danced to | [dancetrack/styles.py](dancetrack/styles.py) |
-| Recognising the dance style (whole video and per section) | [dancetrack/style_detect.py](dancetrack/style_detect.py), [dancetrack/style_model.py](dancetrack/style_model.py) |
+| Recognising the dance style | [dancetrack/style_detect.py](dancetrack/style_detect.py), [dancetrack/style_model.py](dancetrack/style_model.py) |
 | AI listening: genre / mood / instrument tags (CLAP) | [dancetrack/listening.py](dancetrack/listening.py) |
 | Measured context: key, parts, energy, drum groove; what each move is | [dancetrack/context.py](dancetrack/context.py) |
 | Prompt writing, per video | [dancetrack/prompt_writer.py](dancetrack/prompt_writer.py) |
@@ -449,9 +449,10 @@ would fix the weak spot.
 forearms spin at about 7 rad/s on average against 4–5 for vogue. The real waacking clip is
 [Waacking.ogv](https://commons.wikimedia.org/wiki/File:Waacking.ogv) (JA'KNOWS, CC BY 3.0).
 
-**Where each style is danced.** Each style has a movement signature in
-[styles.py](dancetrack/styles.py). 2-second windows are scored against it, the windows that stand out
-become style sections, and each section's style is then detected on its own.
+**Where the style is danced most clearly.** Each style has a movement signature in
+[styles.py](dancetrack/styles.py). 2-second windows are scored against the video's style, and the
+windows that stand out become style sections. Every section uses the one style detected for the
+whole video (or the one you pick), so it works best on a short clip of a single style.
 
 **Retraining.** Run `python scripts/fetch_aist_videos.py` (downloads and tracks the AIST videos,
 keeping only the pose tracks), then `python scripts/train_style_model.py`. We have used the AIST
