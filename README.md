@@ -1,4 +1,4 @@
-# DanceTrack Editor
+# Dance Jockey
 
 **Score a dance from the dance itself.** Drop in a dance video and DanceTrack Editor reads the
 choreography: its style, every hit and every freeze. Then **Stable Audio 3** builds the
